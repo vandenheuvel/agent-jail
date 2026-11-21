@@ -240,7 +240,7 @@ make codex ARGS='-s workspace-write -a on-request'   # or keep its sandbox
 | **Browsers** | Chromium on `PATH` plus chromedriver; Playwright for Python *and* for JS/TS, each with its Chromium already in `/opt/playwright`; `shot-scraper` `pytest-playwright` `selenium`; `xvfb` and CJK/emoji fonts |
 | **Lean** | Lean 4 via elan, the newest Mathlib release already built, the Lean REPL, `lean-lsp-mcp`, Loogle with its index of Mathlib, and the lean4-skills workflow; `lean-init` to start a project on it. Mathlib is a companion image that `make lean` builds. See [Lean proofs](#lean-proofs) |
 | **LLM eval** | `anthropic` `openai` `litellm` `tiktoken` `tokenizers` `huggingface-hub` `datasets`; harnesses `inspect-ai` (Python) and `promptfoo` (CLI) |
-| **Documents** | pandoc, Quarto, full TeX Live (`latexmk` `biber` `xetex` `luatex`), `latexdiff` and `latexdiff-vc` for marked-up revisions, graphviz, gnuplot, ghostscript, poppler, qpdf, ImageMagick, ffmpeg, librsvg; `auto-multiple-choice` for multiple-choice exams marked from scans |
+| **Documents** | pandoc, Quarto, full TeX Live (`latexmk` `biber` `xetex` `luatex`), the TeX Gyre fonts (Heros, Pagella, Termes, ...) for pdfLaTeX and fontspec alike, `latexdiff` and `latexdiff-vc` for marked-up revisions, graphviz, gnuplot, ghostscript, poppler, qpdf, ImageMagick, ffmpeg, librsvg; `auto-multiple-choice` for multiple-choice exams marked from scans |
 | **Containers** | `docker`, `docker compose` and `podman`: rootless podman nested in the box, with the Docker API socket for compose, testcontainers and the SDKs. See [Containers and databases](#containers-and-databases) |
 | **Web** | PostgreSQL 17 with pgvector, and `pg-dev` to keep one per project from session to session; for Rust, the `wasm32-unknown-unknown` target, `trunk` `cargo-leptos` `wasm-pack` `wasm-bindgen` `wasm-opt` `sqlx-cli` `cargo-generate` |
 | **GPU** | drivers for the host's GPU, passed in by `make`: Mesa for OpenGL, EGL and Vulkan (iris and ANV, radeonsi and RADV, nouveau and NVK); VA-API and QSV video (Intel's iHD, i965, Mesa; oneVPL); OpenCL and Level Zero (Intel's compute runtime, Mesa's rusticl); `vulkaninfo` `clinfo` `vainfo` `eglinfo` `glslc`. See [GPU](#gpu) |
@@ -291,9 +291,9 @@ that genuinely needs its own pinned build. Selenium has `chromedriver`.
 where Chromium starts crashing on real pages without ever naming the cause. A
 hand-rolled `docker run` wants the same flag, or `--disable-dev-shm-usage`.
 
-**Fonts.** DejaVu, Liberation, Noto, Noto CJK and colour emoji are installed, so
-a screenshot of a non-Latin page is text rather than a row of tofu boxes. A page
-using a webfont still needs `--wait-for 'document.fonts.ready'`.
+**Fonts.** DejaVu, Liberation, Noto, Noto CJK, TeX Gyre and colour emoji are
+installed, so a screenshot of a non-Latin page is text rather than a row of tofu
+boxes. A page using a webfont still needs `--wait-for 'document.fonts.ready'`.
 
 ---
 

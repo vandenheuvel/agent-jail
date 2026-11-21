@@ -688,6 +688,34 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
    && latexdiff --version; \
     fi
 
+# ---- TeX Gyre ---------------------------------------------------------------
+# TeX Gyre Heros is the Helvetica clone templates ask for by name, and Debian
+# only ships it with the rest of TeX Gyre (Adventor, Bonum, Pagella, Termes,
+# ...). texlive-fonts-recommended merely recommends tex-gyre, so --no-install-
+# recommends left the whole family out and \usepackage{tgheros} stopped on a
+# missing .sty.
+#
+# Two packages, for two ways of asking:
+#
+#   fonts-texgyre is the OpenType files, registered with fontconfig, so
+#   "TeX Gyre Heros" resolves by name for fontspec under XeLaTeX and LuaLaTeX,
+#   matplotlib, R graphics, ImageMagick and Chromium. Useful without TeX, so
+#   installed regardless of WITH_LATEX.
+#
+#   tex-gyre is the pdfLaTeX side: tgheros.sty and friends, the Type 1 fonts
+#   and their metrics. Nothing reads those without TeX Live, so it follows
+#   WITH_LATEX.
+#
+# A layer down here for the reason latexdiff is one.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGETARCH} \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked,id=apt-lists-${TARGETARCH} \
+    apt-get update && $APT fonts-texgyre \
+ && fc-match 'TeX Gyre Heros' | grep -q texgyreheros \
+ && if [ "$WITH_LATEX" = "1" ]; then \
+      $APT tex-gyre \
+   && kpsewhich tgheros.sty >/dev/null; \
+    fi
+
 # ---- ports, open files, bytes, psql -----------------------------------------
 # iproute2 is `ss` and `ip`: what is listening on :3000, and which addresses the
 # container has. lsof answers from the other end -- which process holds that
