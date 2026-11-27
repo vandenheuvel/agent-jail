@@ -33,6 +33,18 @@
 #   --> 3a4b...  (ran, or fetched)        #12 DONE 0.3s
 #   COMMIT claude-code:latest             #20 exporting to image
 #
+# In a build of more than one stage, podman puts the stage in front of each
+# STEP and COMMIT line, `[1/2] STEP 3/6: RUN ...`, and numbers the steps of each
+# stage from 1. Each stage is then followed as a build of its own: a stage
+# whose result is unchanged leaves the one after it in the cache, so a rebuild
+# in one says nothing about the next. Before this was read, a Dockerfile with a
+# second stage showed a clock and nothing else for as long as the build took.
+#
+# The first line to stay says why the build is running. An agent release shows
+# up as the registry ADD near the end missing the cache; any other first miss
+# means the build itself changed, an edit to the Dockerfile or a file it
+# copies, and that is usually a long rebuild rather than two npm installs.
+#
 # bash rather than sh for `read -t`: redrawing while the build is silent needs a
 # read that gives up after a second, and POSIX sh has none.
 
@@ -49,6 +61,9 @@ follow() {
 	local run=0         # 1 if it is a RUN, whose output is the build's own
 	local settled=0     # podman: the cache has said which way that step went
 	local first=0       # first step the cache did not answer; 0 while none
+	local found=0       # 1 once any step, in any stage, has missed the cache
+	local stage=''      # podman: the stage under way, in a build with several
+	local stages=''     #   and how many there are
 	local writing=0     # past the last step, writing the image
 	local rc=''         # the build's exit status, sent down after its output
 	local -a cached=() from=() vstep=() log=()
@@ -94,15 +109,29 @@ follow() {
 		[ "$1" -gt 0 ] && [ $first = 0 ] || return 0
 		[ -z "${from[$1]-}" ] && [ -z "${cached[$1]-}" ] || return 0
 		first=$1
-		say "==> update found; rebuilding the last $((total - first + 1)) of $total steps"
+		local why='' of=''
+		if [ $found = 0 ]; then
+			case $what in
+			'ADD https://registry.npmjs.org/'*) why='update found; ' ;;
+			*) why='the build has changed; ' ;;
+			esac
+		fi
+		[ -z "$stage" ] || of=" of stage $stage/$stages"
+		found=1
+		say "==> ${why}rebuilding the last $((total - first + 1)) of $total steps$of"
 	}
 
+	# step NUMBER TOTAL TEXT [STAGE STAGES]
 	step() {
-		local k=$1 text=$3
-		[ "$k" != "$cur" ] || return 0     # BuildKit re-announces a step
+		local k=$1 text=$3 st=${4-}
+		# BuildKit re-announces a step
+		[ "$k" != "$cur" ] || [ "$st" != "$stage" ] || return 0
 		# A podman step that ends with neither verdict is one it ran: the
 		# last before COMMIT prints no --> line of its own.
 		[ "$fmt" != podman ] || [ $settled = 1 ] || rebuilt $cur
+		if [ "$st" != "$stage" ]; then
+			stage=$st stages=${5-} first=0 cached=() from=()
+		fi
 		cur=$k total=$2 settled=0 run=0 log=()
 		case $text in
 		FROM\ *) from[k]=1 ;;
@@ -117,7 +146,7 @@ follow() {
 	}
 
 	local re_flag='^([A-Z]+ )--[a-z-]+=[^ ]* +(.*)$'
-	local re_podman='^STEP ([0-9]+)/([0-9]+): (.*)$'
+	local re_podman='^(\[([0-9]+)/([0-9]+)\] )?STEP ([0-9]+)/([0-9]+): (.*)$'
 	local re_bk_step='^#([0-9]+) \[([^]]* )?([0-9]+)/([0-9]+)\] (.*)$'
 	local re_bk='^#([0-9]+) (.*)$'
 
@@ -128,12 +157,13 @@ follow() {
 		esac
 		if [[ $line =~ $re_podman ]]; then
 			fmt=podman
-			step "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+			step "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}" "${BASH_REMATCH[6]}" \
+				"${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
 		elif [ "$fmt" = podman ]; then
 			case $line in
 			'--> Using cache '*) cached[cur]=1 settled=1 ;;
 			'--> '*) rebuilt $cur; settled=1 ;;
-			COMMIT*) [ $settled = 1 ] || rebuilt $cur; settled=1 writing=1 what='writing the image' ;;
+			COMMIT*|\[*\]\ COMMIT*) [ $settled = 1 ] || rebuilt $cur; settled=1 writing=1 what='writing the image' ;;
 			# Output while a RUN is undecided is the command running. Only
 			# a RUN: an ADD that cannot reach the registry prints an error
 			# here too, and that is not an update.
@@ -185,7 +215,7 @@ follow() {
 	wipe
 	[ -n "$rc" ] || rc=1
 	if [ "$rc" = 0 ]; then
-		[ $first = 0 ] || printf '==> image updated in %d:%02d\n' \
+		[ $found = 0 ] || printf '==> image updated in %d:%02d\n' \
 			$((SECONDS / 60)) $((SECONDS % 60)) >&2
 	elif [ ${#log[@]} -gt 0 ]; then
 		printf '%s\n' "${log[@]}" >&2
