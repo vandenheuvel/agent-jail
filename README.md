@@ -240,7 +240,7 @@ make codex ARGS='-s workspace-write -a on-request'   # or keep its sandbox
 | **Browsers** | Chromium on `PATH` plus chromedriver; Playwright for Python *and* for JS/TS, each with its Chromium already in `/opt/playwright`; `shot-scraper` `pytest-playwright` `selenium`; `xvfb` and CJK/emoji fonts |
 | **Lean** | Lean 4 via elan, the newest Mathlib release already built, the Lean REPL, `lean-lsp-mcp`, Loogle with its index of Mathlib, and the lean4-skills workflow; `lean-init` to start a project on it. Mathlib is a companion image that `make lean` builds. See [Lean proofs](#lean-proofs) |
 | **LLM eval** | `anthropic` `openai` `litellm` `tiktoken` `tokenizers` `huggingface-hub` `datasets`; harnesses `inspect-ai` (Python) and `promptfoo` (CLI) |
-| **Documents** | pandoc, Quarto, full TeX Live (`latexmk` `biber` `xetex` `luatex`), the TeX Gyre fonts (Heros, Pagella, Termes, ...) for pdfLaTeX and fontspec alike, `latexdiff` and `latexdiff-vc` for marked-up revisions, graphviz, gnuplot, ghostscript, poppler, qpdf, ImageMagick, ffmpeg, librsvg; `auto-multiple-choice` for multiple-choice exams marked from scans |
+| **Documents** | pandoc, Quarto, TeX Live 2026 with every package, from CTAN (`latexmk` `biber` `xetex` `luatex` `tlmgr`, the journal classes), the TeX Gyre fonts (Heros, Pagella, Termes, ...) for pdfLaTeX and fontspec alike, `latexdiff` and `latexdiff-vc` for marked-up revisions, graphviz, gnuplot, ghostscript, poppler, qpdf, ImageMagick, ffmpeg, librsvg; `auto-multiple-choice` for multiple-choice exams marked from scans |
 | **Containers** | `docker`, `docker compose` and `podman`: rootless podman nested in the box, with the Docker API socket for compose, testcontainers and the SDKs. See [Containers and databases](#containers-and-databases) |
 | **Web** | PostgreSQL 17 with pgvector, and `pg-dev` to keep one per project from session to session; for Rust, the `wasm32-unknown-unknown` target, `trunk` `cargo-leptos` `wasm-pack` `wasm-bindgen` `wasm-opt` `sqlx-cli` `cargo-generate` |
 | **GPU** | drivers for the host's GPU, passed in by `make`: Mesa for OpenGL, EGL and Vulkan (iris and ANV, radeonsi and RADV, nouveau and NVK); VA-API and QSV video (Intel's iHD, i965, Mesa; oneVPL); OpenCL and Level Zero (Intel's compute runtime, Mesa's rusticl); `vulkaninfo` `clinfo` `vainfo` `eglinfo` `glslc`. See [GPU](#gpu) |
@@ -620,7 +620,7 @@ valgrind --tool=callgrind --callgrind-out-file=a.out ./bench && callgrind_annota
 ## Build options
 
 Everything optional is a build arg, all default to on except `WITH_TORCH`:
-`WITH_LATEX` (TeX Live and `latexdiff`), `WITH_R` (R and the CRAN set),
+`WITH_LATEX` (TeX Live), `WITH_R` (R and the CRAN set),
 `WITH_RUST` (rustup and cargo tooling), `WITH_BROWSERS` (Chromium and both
 Playwrights, around 2 GB of which 1.7 GB is browser), `WITH_QUARTO`,
 `WITH_GHIDRA` (Ghidra and its JDK), `WITH_AMC` (auto-multiple-choice, which
@@ -632,9 +632,10 @@ PostgreSQL server, `pg-dev` and the `webdev` skill, and the Rust web tools;
 the `gpu` skill; `make GPUFLAGS=` is the run-time switch).
 `WITH_TORCH=1` adds CPU PyTorch, `transformers`, `accelerate` and
 `sentence-transformers` — left out by default because most evaluation here is
-API-side and it costs about a gigabyte. Also `RUST_VERSION=` (default `stable`)
-and `USER_UID=` / `USER_GID=` (default 1000, see
-[Rootless podman](#rootless-podman)).
+API-side and it costs about a gigabyte. Also `RUST_VERSION=` (default `stable`),
+`TEXLIVE_REPOSITORY=` (a TeX Live mirror's `tlnet` URL, when the one
+`mirror.ctan.org` picks is slow or stale) and `USER_UID=` / `USER_GID=` (default
+1000, see [Rootless podman](#rootless-podman)).
 
 ```sh
 make slim                                  # no LaTeX, Ghidra or browser
@@ -722,9 +723,18 @@ flag under uid 0. `--user root` is available if you need it, but pass
 Claude Code is told that a root user is a sandbox's.
 
 **Login shells.** Debian's `/etc/profile` overwrites `PATH`, dropping
-`/opt/venv`, cargo, npm-global and quarto from any `bash -l`, `su -` or ssh in —
-which demotes `python3` to `/usr/bin/python3` rather than failing outright.
-`/etc/profile.d/10-claude-path.sh` puts it back.
+`/opt/venv`, cargo, npm-global, quarto and TeX Live from any `bash -l`, `su -`
+or ssh in — which demotes `python3` to `/usr/bin/python3` rather than failing
+outright. `/etc/profile.d/10-claude-path.sh` puts it back.
+
+**TeX.** TeX Live is CTAN's, not Debian's, since trixie stays on 2024: release
+2026 in `/opt/texlive/2026`, every package but without the manuals. A document
+should not stop on a missing `.sty`; if one does, `tlmgr install` works as the
+session user, though only for the life of the container. Debian packages that
+depend on TeX Live, auto-multiple-choice among them, see it through an empty
+`texlive-local` package, so `apt-get install` does not bring Debian's 2024 in
+beside it. The release moves to whatever CTAN serves at the next
+`make rebuild`.
 
 **Exams.** `auto-multiple-choice` has no display for its GTK interface, but
 everything from typesetting to marks is a subcommand: `prepare` (`--mode s` for

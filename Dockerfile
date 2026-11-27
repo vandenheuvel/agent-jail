@@ -27,7 +27,70 @@
 #   WITH_GPU=0       drop the GPU drivers (Mesa, Intel's compute runtime, VA-API)
 #                    and the gpu skill
 #   USER_UID/USER_GID  match your host account so bind mounts stay writable
+#   TEXLIVE_REPOSITORY  the TeX Live package repository; defaults to whichever
+#                    CTAN mirror mirror.ctan.org picks
+
+# ---- TeX Live, built on the side --------------------------------------------
+# TeX Live comes from CTAN, not Debian. Trixie stays on TeX Live 2024 and has
+# no newer one, in backports or anywhere else, so the current release only
+# comes from TeX Live's own installer. That runs in this stage, and the image
+# takes the finished tree with one COPY in its LaTeX layer. A stage depends
+# only on its own lines, so a change anywhere in the image leaves this
+# download (1.7 GB) cached. As an ordinary layer it would be fetched again on
+# every rebuild of a layer above it.
 #
+# The release is whichever one CTAN's tlnet is serving when this stage is built
+# (2026 as of writing), and it goes in /opt/texlive/<year>. A rebuild of this
+# stage, which `make rebuild` forces, is what moves it to the next one.
+#
+# The full scheme, minus documentation and sources. Debian's packages were a
+# selection, and three times a document stopped on a file it had left out:
+# ulem.sty, ngerman.ldf, tgheros.sty. With everything there, that stops, and
+# the journal classes come too (IEEEtran, elsarticle, revtex, acmart, llncs),
+# which Debian keeps in a texlive-publishers this image never installed. The
+# manuals stay out, as Debian's did: about a gigabyte nobody reads from a
+# container.
+#
+# The installer follows mirror.ctan.org's redirect once and takes every package
+# from the mirror that redirect picked, eight at a time with curl: about ten
+# minutes for ~5,300 packages on a good mirror. With gpg present it checks the
+# signature on the package list before trusting the checksums in it.
+# --no-continue makes a package that fails twice fail the build, so a missing
+# package can't stay hidden until a document needs it.
+#
+# Two things after it. /opt/texlive/bin is a link to <year>/bin/<platform>, so
+# PATH names neither the year nor the architecture; kpathsea and tlmgr resolve
+# it back to the real tree. And the tree is world-writable, like the other
+# toolchains under /opt, so `tlmgr install` and `tlmgr update` work as the
+# session's user.
+FROM debian:trixie-slim AS texlive
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+ARG DEBIAN_FRONTEND=noninteractive
+ARG WITH_LATEX=1
+ARG TEXLIVE_REPOSITORY=https://mirror.ctan.org/systems/texlive/tlnet
+RUN if [ "$WITH_LATEX" = "1" ]; then \
+      apt-get update \
+   && apt-get install -y --no-install-recommends \
+        ca-certificates curl gpg perl xz-utils fontconfig \
+   && mkdir /tmp/install-tl \
+   && curl -fsSL "$TEXLIVE_REPOSITORY/install-tl-unx.tar.gz" \
+      | tar xz -C /tmp/install-tl --strip-components=1 \
+   && year=$(sed -n 's/^TeX Live .* version \([0-9]\{4\}\)$/\1/p' \
+               /tmp/install-tl/release-texlive.txt) \
+   && [ -n "$year" ] \
+   && /tmp/install-tl/install-tl --no-interaction --no-continue \
+        --repository "$TEXLIVE_REPOSITORY" --scheme full \
+        --no-doc-install --no-src-install --paper a4 \
+        --texdir "/opt/texlive/$year" --texmflocal /opt/texlive/texmf-local \
+   && platforms=("/opt/texlive/$year"/bin/*) \
+   && [ "${#platforms[@]}" = 1 ] \
+   && ln -s "$year/bin/${platforms[0]##*/}" /opt/texlive/bin \
+   && rm -rf /tmp/install-tl \
+   && chmod -R a+rwX /opt/texlive; \
+    else \
+      mkdir -p /opt/texlive; \
+    fi
+
 # `node:26-slim` resolves to Debian 13 "trixie". Pinned explicitly: every apt
 # package name below is a trixie name, and an upstream retag of the floating
 # alias must not be able to move the whole package set to a different suite.
@@ -60,7 +123,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_LINK_MODE=copy \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HOME=/home/${USERNAME}
-ENV PATH=/opt/venv/bin:/opt/rust/cargo/bin:/opt/npm-global/bin:/opt/quarto/bin:/home/${USERNAME}/.local/bin:$PATH
+ENV PATH=/opt/venv/bin:/opt/rust/cargo/bin:/opt/npm-global/bin:/opt/quarto/bin:/home/${USERNAME}/.local/bin:/opt/texlive/bin:$PATH
 
 # ---- apt plumbing -----------------------------------------------------------
 # Two adjustments to what the slim base does by default.
@@ -198,28 +261,69 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
     done
 
 # ---- LaTeX ------------------------------------------------------------------
-# texlive-plain-generic is the engine-independent tree, and none of the
-# latex-* sets above pull it in. ulem lives there -- \sout, \uline, \uwave and
-# the rest of the underlining macros -- and twenty-odd styles that *are*
-# installed here (changes, dashundergaps, pdfreview, ezedits, ...) require it,
-# so without this the build dies on a missing ulem.sty in a package the
-# document never named.
+# TeX Live itself is installed in the texlive stage at the top of this file.
+# This layer copies that tree in and tells dpkg it is there.
 #
-# texlive-lang-german is babel-german (german.ldf, ngerman.ldf) plus the dehyph
-# hyphenation patterns. Templates that load ngerman unconditionally -- even for
-# a document written in English -- otherwise stop on a missing ngerman.ldf, and
-# a stub .ldf in its place compiles but hyphenates German as English.
+# dpkg has to be told because Debian packages still depend on Debian's TeX
+# Live. auto-multiple-choice needs texlive-latex-extra and four more, and apt
+# would meet that by installing TeX Live 2024 beside this one, with its own
+# pdflatex in /usr/bin. texlive-local is an empty package that provides every
+# Debian TeX package whose contents this TeX Live has, so apt treats them as
+# installed. TUG documents the same trick for running its TeX Live on Debian.
+# Each is provided at version <year>.99999999, so a versioned dependency is met
+# too. tex-common is deliberately not provided: AMC's postinst calls its
+# update-texmf-config, and with no real texlive-binaries installed, tex-common's
+# triggers do nothing.
+#
+# The checks: the files that went missing under Debian's selection, a journal
+# class, and the tools that used to be separate Debian packages.
 ARG WITH_LATEX=1
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGETARCH} \
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked,id=apt-lists-${TARGETARCH} \
-    if [ "$WITH_LATEX" = "1" ]; then \
-      apt-get update && $APT \
-        texlive-latex-base texlive-latex-recommended texlive-latex-extra \
-        texlive-fonts-recommended texlive-fonts-extra \
-        texlive-science texlive-pictures texlive-bibtex-extra \
-        texlive-plain-generic texlive-lang-german \
-        texlive-luatex texlive-xetex \
-        latexmk biber chktex dvipng cm-super; \
+COPY --from=texlive /opt/texlive /opt/texlive
+RUN if [ "$WITH_LATEX" = "1" ]; then \
+      year=$(readlink /opt/texlive/bin) && year=${year%%/*} \
+   && v="$year.99999999-1" \
+   && provides=$(printf "%s (= $v), " \
+        texlive texlive-full texlive-base texlive-binaries \
+        texlive-latex-base texlive-latex-base-doc \
+        texlive-latex-recommended texlive-latex-recommended-doc \
+        texlive-latex-extra texlive-latex-extra-doc \
+        texlive-fonts-recommended texlive-fonts-recommended-doc \
+        texlive-fonts-extra texlive-fonts-extra-doc texlive-font-utils \
+        texlive-luatex texlive-xetex texlive-metapost texlive-metapost-doc \
+        texlive-pictures texlive-pictures-doc texlive-pstricks \
+        texlive-pstricks-doc texlive-science texlive-science-doc \
+        texlive-bibtex-extra texlive-extra-utils texlive-formats-extra \
+        texlive-games texlive-humanities texlive-humanities-doc \
+        texlive-music texlive-plain-generic texlive-publishers \
+        texlive-publishers-doc \
+        texlive-lang-all texlive-lang-arabic texlive-lang-chinese \
+        texlive-lang-cjk texlive-lang-cyrillic texlive-lang-czechslovak \
+        texlive-lang-english texlive-lang-european texlive-lang-french \
+        texlive-lang-german texlive-lang-greek texlive-lang-italian \
+        texlive-lang-japanese texlive-lang-korean texlive-lang-other \
+        texlive-lang-polish texlive-lang-portuguese texlive-lang-spanish \
+        latexmk biber chktex dvipng dvidvi dvisvgm cm-super cm-super-minimal \
+        lmodern tex-gyre tipa preview-latex-style latexdiff lacheck context \
+        feynmf fragmaster purifyeps ps2eps xindy xindy-rules \
+        latex-cjk-all latex-cjk-common latex-cjk-chinese latex-cjk-japanese \
+        latex-cjk-korean latex-cjk-thai latex-cjk-japanese-wadalab \
+        latex-cjk-chinese-arphic-bkai00mp latex-cjk-chinese-arphic-bsmi00lp \
+        latex-cjk-chinese-arphic-gbsn00lp latex-cjk-chinese-arphic-gkai00mp) \
+   && mkdir -p /tmp/texlive-local/DEBIAN \
+   && printf '%s\n' \
+        'Package: texlive-local' "Version: $v" 'Architecture: all' \
+        'Maintainer: nobody <nobody@localhost>' "Provides: ${provides%, }" \
+        "Description: TeX Live $year from CTAN, in /opt/texlive" \
+        " Stands in for Debian's TeX Live packages, so apt leaves them out." \
+      > /tmp/texlive-local/DEBIAN/control \
+   && dpkg-deb --build /tmp/texlive-local /tmp/texlive-local.deb \
+   && dpkg -i /tmp/texlive-local.deb \
+   && rm -rf /tmp/texlive-local /tmp/texlive-local.deb \
+   && tex --version | grep -q "TeX Live $year" \
+   && kpsewhich ulem.sty ngerman.ldf tgheros.sty IEEEtran.cls >/dev/null \
+   && latexmk -v >/dev/null \
+   && biber --version >/dev/null \
+   && latexdiff --version >/dev/null; \
     fi
 
 # ---- R ----------------------------------------------------------------------
@@ -537,12 +641,24 @@ RUN --mount=type=cache,target=/opt/npm-cache,sharing=locked,id=npm-${TARGETARCH}
 # A layer of its own this far down, rather than a line in the LaTeX layer: a
 # build arg invalidates every layer after the one that reads it, and up there
 # flipping WITH_AMC would rebuild R, Rust, Python and the browsers.
+#
+# Its TeX Live dependencies are met by texlive-local (see the LaTeX layer). Its
+# LaTeX package, automultiplechoice.sty, is a different matter: it goes in
+# /usr/share/texmf, which Debian's TeX Live searches and CTAN's does not. So
+# the directory is linked into TEXMFLOCAL, where it stays current through AMC
+# upgrades.
 ARG WITH_AMC=1
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked,id=apt-lists-${TARGETARCH} \
     if [ "$WITH_AMC" = "1" ] && [ "$WITH_LATEX" = "1" ]; then \
       apt-get update && $APT \
-        auto-multiple-choice libopenoffice-oodoc-perl libyaml-syck-perl; \
+        auto-multiple-choice libopenoffice-oodoc-perl libyaml-syck-perl \
+   && tml=$(kpsewhich -var-value TEXMFLOCAL) \
+   && mkdir -p "$tml/tex/latex" \
+   && ln -s /usr/share/texmf/tex/latex/AMC "$tml/tex/latex/AMC" \
+   && mktexlsr "$tml" \
+   && chmod -R a+rwX "$tml" \
+   && kpsewhich automultiplechoice.sty >/dev/null; \
     fi
 
 # ---- Lean 4 ------------------------------------------------------------------
@@ -673,50 +789,29 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
     apt-get update && $APT bubblewrap \
  && bwrap --version
 
-# ---- latexdiff --------------------------------------------------------------
-# latexdiff marks up the changes between two versions of a .tex file as a third
-# one that compiles; latexdiff-vc does the same against a git revision
-# (`latexdiff-vc --git -r HEAD~1 --pdf paper.tex`), and latexrevise accepts or
-# drops the markup again. It is a single Perl script with Algorithm::Diff
-# bundled, so the package adds nothing else. Its default markup is ulem, which
-# the LaTeX layer installs through texlive-plain-generic.
+# ---- TeX Gyre, and LuaLaTeX's font index ------------------------------------
+# TeX Gyre Heros is the Helvetica clone templates ask for by name. TeX Live
+# has the pdfLaTeX side (tgheros.sty and friends, the Type 1 fonts and their
+# metrics), but its OpenType files are visible only to TeX. fonts-texgyre
+# registers them with fontconfig, so "TeX Gyre Heros" resolves by name for
+# fontspec under XeLaTeX, matplotlib, R graphics, ImageMagick and Chromium.
+# It is useful without TeX, so it is installed whatever WITH_LATEX says.
+# Latin Modern gets the same from fonts-lmodern in the document layer.
 #
-# Debian packages it on its own rather than in texlive-extra-utils, and it is a
-# layer down here rather than a word in the LaTeX layer for the reason
-# bubblewrap is: up there it would rebuild R, Rust, Python and the browsers.
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGETARCH} \
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked,id=apt-lists-${TARGETARCH} \
-    if [ "$WITH_LATEX" = "1" ]; then \
-      apt-get update && $APT latexdiff \
-   && latexdiff --version; \
-    fi
-
-# ---- TeX Gyre ---------------------------------------------------------------
-# TeX Gyre Heros is the Helvetica clone templates ask for by name, and Debian
-# only ships it with the rest of TeX Gyre (Adventor, Bonum, Pagella, Termes,
-# ...). texlive-fonts-recommended merely recommends tex-gyre, so --no-install-
-# recommends left the whole family out and \usepackage{tgheros} stopped on a
-# missing .sty.
+# No later layer adds fonts, so LuaLaTeX's font index is built here, over
+# TeX Live's fonts and the system's together. It is kept in TEXMFSYSVAR under
+# /opt, which lasts only as long as the container. Without this step, the
+# first lualatex of every session would spend several seconds building it
+# again.
 #
-# Two packages, for two ways of asking:
-#
-#   fonts-texgyre is the OpenType files, registered with fontconfig, so
-#   "TeX Gyre Heros" resolves by name for fontspec under XeLaTeX and LuaLaTeX,
-#   matplotlib, R graphics, ImageMagick and Chromium. Useful without TeX, so
-#   installed regardless of WITH_LATEX.
-#
-#   tex-gyre is the pdfLaTeX side: tgheros.sty and friends, the Type 1 fonts
-#   and their metrics. Nothing reads those without TeX Live, so it follows
-#   WITH_LATEX.
-#
-# A layer down here for the reason latexdiff is one.
+# A layer down here for the reason bubblewrap is one.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked,id=apt-lists-${TARGETARCH} \
     apt-get update && $APT fonts-texgyre \
  && fc-match 'TeX Gyre Heros' | grep -q texgyreheros \
  && if [ "$WITH_LATEX" = "1" ]; then \
-      $APT tex-gyre \
-   && kpsewhich tgheros.sty >/dev/null; \
+      luaotfload-tool --update \
+   && chmod -R a+rwX "$(kpsewhich -var-value TEXMFSYSVAR)/luatex-cache"; \
     fi
 
 # ---- ports, open files, bytes, psql -----------------------------------------
