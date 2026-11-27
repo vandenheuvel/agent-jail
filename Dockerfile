@@ -495,16 +495,19 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
 # ---- standalone binaries: gh, duckdb ----------------------------------------
 # gh from upstream: trixie packages 2.46, old enough to be missing flags that
 # current PR and issue workflows use.
+#
+# duckdb's CLI asset is duckdb-cli-linux-<arch>.tar.gz from 2.0 on; the
+# duckdb_cli-linux-<arch>.zip it replaced is gone from the latest release, and
+# asking for it 404s the whole layer.
 RUN V="$(github-latest tag cli/cli)" && V="${V#v}" \
  && curl -fsSL "https://github.com/cli/cli/releases/download/v${V}/gh_${V}_linux_${TARGETARCH}.tar.gz" \
     | tar xz -C /tmp \
  && install -m 0755 "/tmp/gh_${V}_linux_${TARGETARCH}/bin/gh" /usr/local/bin/gh \
  && rm -rf "/tmp/gh_${V}_linux_${TARGETARCH}" \
- && curl -fsSL -o /tmp/duckdb.zip \
-      "https://github.com/duckdb/duckdb/releases/latest/download/duckdb_cli-linux-${TARGETARCH}.zip" \
- && unzip -q -o /tmp/duckdb.zip -d /usr/local/bin \
- && rm /tmp/duckdb.zip \
- && chmod 0755 /usr/local/bin/duckdb
+ && curl -fsSL "https://github.com/duckdb/duckdb/releases/latest/download/duckdb-cli-linux-${TARGETARCH}.tar.gz" \
+    | tar xz -C /usr/local/bin duckdb \
+ && chmod 0755 /usr/local/bin/duckdb \
+ && duckdb --version
 
 # ---- JS ---------------------------------------------------------------------
 # Playwright's JS runner is not here: it is installed in the browser layer
