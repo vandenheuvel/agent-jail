@@ -30,14 +30,23 @@
 #   TEXLIVE_REPOSITORY  the TeX Live package repository; defaults to whichever
 #                    CTAN mirror mirror.ctan.org picks
 
-# ---- TeX Live, built on the side --------------------------------------------
+# ---- TeX Live, at the bottom ------------------------------------------------
 # TeX Live comes from CTAN, not Debian. Trixie stays on TeX Live 2024 and has
 # no newer one, in backports or anywhere else, so the current release only
 # comes from TeX Live's own installer. That runs in this stage, and the image
-# takes the finished tree with one COPY in its LaTeX layer. A stage depends
+# is built on top of it: the next stage starts FROM texlive. A stage depends
 # only on its own lines, so a change anywhere in the image leaves this
-# download (1.7 GB) cached. As an ordinary layer it would be fetched again on
-# every rebuild of a layer above it.
+# download (1.7 GB) cached. As an ordinary layer further down the file it would
+# be fetched again on every rebuild of a layer above it.
+#
+# The stage sits under the image rather than being copied into it, because
+# podman cannot tell that a COPY is unchanged without doing it. For COPY and
+# ADD, buildah's cache key includes a digest of what was copied, so it copies
+# first and asks the cache after. With `COPY --from=texlive /opt/texlive` that
+# was 5 GB copied and hashed on every build, including the update check in
+# front of every session, which then sat on that step for minutes only to
+# find it cached. A FROM is looked up by image ID and costs nothing, and the
+# tree is stored once instead of twice, in this stage and in the image's COPY.
 #
 # The release is whichever one CTAN's tlnet is serving when this stage is built
 # (2026 as of writing), and it goes in /opt/texlive/<year>. A rebuild of this
@@ -58,12 +67,17 @@
 # --no-continue makes a package that fails twice fail the build, so a missing
 # package can't stay hidden until a document needs it.
 #
-# Two things after it. /opt/texlive/bin is a link to <year>/bin/<platform>, so
-# PATH names neither the year nor the architecture; kpathsea and tlmgr resolve
-# it back to the real tree. And the tree is world-writable, like the other
+# Three things after it. /opt/texlive/bin is a link to <year>/bin/<platform>,
+# so PATH names neither the year nor the architecture; kpathsea and tlmgr
+# resolve it back to the real tree. The tree is world-writable, like the other
 # toolchains under /opt, so `tlmgr install` and `tlmgr update` work as the
-# session's user.
-FROM debian:trixie-slim AS texlive
+# session's user. And apt's package lists go: this is the image's bottom layer,
+# and the layers above read theirs from a cache mount.
+#
+# `node:26-slim` resolves to Debian 13 "trixie". Pinned explicitly: every apt
+# package name below is a trixie name, and an upstream retag of the floating
+# alias must not be able to move the whole package set to a different suite.
+FROM node:26-trixie-slim AS texlive
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
 ARG WITH_LATEX=1
@@ -85,16 +99,14 @@ RUN if [ "$WITH_LATEX" = "1" ]; then \
    && platforms=("/opt/texlive/$year"/bin/*) \
    && [ "${#platforms[@]}" = 1 ] \
    && ln -s "$year/bin/${platforms[0]##*/}" /opt/texlive/bin \
-   && rm -rf /tmp/install-tl \
+   && rm -rf /tmp/install-tl /var/lib/apt/lists/* \
    && chmod -R a+rwX /opt/texlive; \
     else \
       mkdir -p /opt/texlive; \
     fi
 
-# `node:26-slim` resolves to Debian 13 "trixie". Pinned explicitly: every apt
-# package name below is a trixie name, and an upstream retag of the floating
-# alias must not be able to move the whole package set to a different suite.
-FROM node:26-trixie-slim
+# The rest of the image, on TeX Live.
+FROM texlive
 
 ARG TARGETARCH
 ARG DEBIAN_SUITE=trixie
@@ -261,8 +273,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
     done
 
 # ---- LaTeX ------------------------------------------------------------------
-# TeX Live itself is installed in the texlive stage at the top of this file.
-# This layer copies that tree in and tells dpkg it is there.
+# TeX Live itself is installed in the texlive stage at the top of this file,
+# which the image is built on. This layer tells dpkg it is there.
 #
 # dpkg has to be told because Debian packages still depend on Debian's TeX
 # Live. auto-multiple-choice needs texlive-latex-extra and four more, and apt
@@ -278,7 +290,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
 # The checks: the files that went missing under Debian's selection, a journal
 # class, and the tools that used to be separate Debian packages.
 ARG WITH_LATEX=1
-COPY --from=texlive /opt/texlive /opt/texlive
 RUN if [ "$WITH_LATEX" = "1" ]; then \
       year=$(readlink /opt/texlive/bin) && year=${year%%/*} \
    && v="$year.99999999-1" \
