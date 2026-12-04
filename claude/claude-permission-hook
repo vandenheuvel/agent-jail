@@ -2,7 +2,7 @@
 # claude-permission-hook
 #
 # Claude Code's PermissionRequest hook in the image, set in
-# /etc/claude-code/managed-settings.d/claude-box.json. It approves whatever
+# /etc/claude-code/managed-settings.d/claude-jail.json. It approves whatever
 # permission dialog a session is about to stop at.
 #
 # --dangerously-skip-permissions does not reach every check. A few are marked

@@ -23,7 +23,7 @@
 #   /opt/lean/toolchain   a link to it, whatever its version
 #   /opt/lean/loogle      Loogle, built, and mathlib.idx, its index of that
 #                         Mathlib. Absent if Loogle did not build.
-#   /opt/lean/plugins     the claude-box plugin marketplace
+#   /opt/lean/plugins     the agent-jail plugin marketplace
 #
 # The toolchain is mounted a second time, at /opt/elan/toolchains/<its name>,
 # where the main image's elan looks for it. That is also where it sat while
@@ -167,7 +167,7 @@ ARG MATHLIB_REV
 ARG LEAN_TOOLCHAIN
 COPY --from=build /opt/lean/ /
 COPY --from=build /opt/elan/toolchains/ /toolchains/
-LABEL org.opencontainers.image.title="Lean 4 and Mathlib for claude-box" \
-      org.opencontainers.image.description="Lean $LEAN_TOOLCHAIN with Mathlib $MATHLIB_REV built, the Lean REPL, Loogle and its index, and the claude-box Lean plugins; mounted at /opt/lean, never run" \
-      org.claude-box.mathlib="$MATHLIB_REV" \
-      org.claude-box.lean-toolchain="$LEAN_TOOLCHAIN"
+LABEL org.opencontainers.image.title="agent-jail-lean" \
+      org.opencontainers.image.description="Lean $LEAN_TOOLCHAIN with Mathlib $MATHLIB_REV built, the Lean REPL, Loogle and its index, and the agent-jail Lean plugins; mounted at /opt/lean, never run" \
+      org.agent-jail.mathlib="$MATHLIB_REV" \
+      org.agent-jail.lean-toolchain="$LEAN_TOOLCHAIN"

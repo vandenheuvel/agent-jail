@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.9
 #
-# The Codex image: the workstation (../Dockerfile) with Codex on top, and Codex
-# as the entrypoint.
+# codex-jail: the workstation (../Dockerfile, agent-jail) with Codex on top,
+# and Codex as the entrypoint.
 #
 # Built the way ../claude/Dockerfile is, and the reasons written there hold
 # here: BASE is the workstation, which the Makefile builds first and passes in;
@@ -60,7 +60,7 @@ RUN install -d /etc/codex \
  && echo 'check_for_update_on_startup = false' > /etc/codex/config.toml
 
 # The base by its own name, for the reason given in ../claude/Dockerfile.
-LABEL org.opencontainers.image.title="Codex workstation" \
+LABEL org.opencontainers.image.title="codex-jail" \
       org.opencontainers.image.base.name="agent-jail"
 
 USER claude

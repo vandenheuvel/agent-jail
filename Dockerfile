@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.9
 #
-# The workstation image: every tool, and no coding agent.
+# agent-jail: the workstation both agents' jails are built on -- every tool,
+# and no coding agent.
 #
 # Goal: a container a coding agent can be dropped into and be immediately
 # productive on Rust / Python / R projects, data analysis, web scraping and LLM
@@ -691,7 +692,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
 # - elan, with no toolchain of its own. The Makefile mounts the Lean image's
 #   toolchain at /opt/elan/toolchains/<its name>, which is where elan looks for
 #   it and where it sat when Mathlib was built. The default toolchain is
-#   `claude-box`, a link through /opt/lean/toolchain to that same one, so `lean`
+#   `agent-jail`, a link through /opt/lean/toolchain to that same one, so `lean`
 #   outside a project is the Mathlib one too, whatever its version. /opt/elan
 #   stays writable: elan records the projects it runs in, and a project pinning
 #   some other Lean can still have elan fetch it, for the life of the container.
@@ -730,8 +731,8 @@ RUN --mount=type=bind,source=lean/lean-init,target=/tmp/lean-init \
       curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
         | sh -s -- -y --no-modify-path --default-toolchain none; \
       mkdir -p /opt/elan/toolchains; \
-      ln -s /opt/lean/toolchain /opt/elan/toolchains/claude-box; \
-      elan default claude-box; \
+      ln -s /opt/lean/toolchain /opt/elan/toolchains/agent-jail; \
+      elan default agent-jail; \
       chmod -R a+rwX /opt/elan; \
       UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
         uv tool install --python /usr/bin/python3 lean-lsp-mcp; \
@@ -1138,7 +1139,7 @@ RUN --mount=type=bind,source=box-init,target=/tmp/box-init \
 # one), which is handed back to its owner first. An image built on this one
 # switches to root for its own install and back to claude after, and names its
 # own ENTRYPOINT, which also clears the CMD, as the agents' Dockerfiles do.
-LABEL org.opencontainers.image.title="Coding agent workstation" \
+LABEL org.opencontainers.image.title="agent-jail" \
       org.opencontainers.image.description="A coding agent's workstation, with no agent: Rust, Python, R, Lean 4 and Mathlib, data analysis, scraping, LLM evaluation, a profiling/disassembly toolchain, docker, PostgreSQL and the Rust web toolchain, and drivers for the host's GPU" \
       org.opencontainers.image.base.name="docker.io/library/node:26-trixie-slim"
 

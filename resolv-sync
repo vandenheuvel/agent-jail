@@ -38,7 +38,7 @@ src=/etc/resolv.conf
 
 # The engine writes the container's id here once it has created it, and refuses
 # a file that is already there.
-dir=$(mktemp -d "${TMPDIR:-/tmp}/claude-box.XXXXXX") || exit 1
+dir=$(mktemp -d "${TMPDIR:-/tmp}/agent-jail.XXXXXX") || exit 1
 cid=$dir/cid
 
 # The container's resolv.conf for the host's as it is now, or nothing if the
@@ -54,7 +54,7 @@ derive() {
 		$1 == "search" || $1 == "domain" || $1 == "options" { keep = keep $0 "\n" }
 		END {
 			if (ns != "")
-				printf "# The host'\''s, copied in by claude-box resolv-sync when it changed\n%s%s", keep, ns
+				printf "# The host'\''s, copied in by agent-jail resolv-sync when it changed\n%s%s", keep, ns
 		}' "$src"
 }
 
@@ -63,7 +63,7 @@ derive() {
 # is still running. HUP is ignored so that closing the terminal cannot take the
 # watcher down before the engine, leaving the directory behind; INT already is,
 # in the background. All three descriptors go to /dev/null so that a pipe the
-# engine writes into -- `claude-box -p ... | less` -- ends when the engine does.
+# engine writes to -- `claude-jail -p ... | less` -- ends when the engine does.
 (
 	trap '' HUP
 	last=$(cat "$src" 2>/dev/null)

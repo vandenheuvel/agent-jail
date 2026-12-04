@@ -30,13 +30,13 @@ set -euo pipefail
 
 TEMPLATE=/opt/lean/project
 MARKETPLACE=/opt/lean/plugins
-PLUGINS=(lean-lsp@claude-box lean4@claude-box)
+PLUGINS=(lean-lsp@agent-jail lean4@agent-jail)
 
 say() { printf 'lean-init: %s\n' "$*"; }
 die() { printf 'lean-init: %s\n' "$*" >&2; exit 1; }
 
 [ -d "$TEMPLATE/.lake/packages/mathlib" ] \
-  || die "no Lean image mounted at /opt/lean; start the session with \`claude-box lean\`, which builds it the first time"
+  || die "no Lean image mounted at /opt/lean; start the session with \`claude-jail lean\`, which builds it the first time"
 
 dir="${1:-.}"
 mkdir -p -- "$dir"
@@ -96,6 +96,21 @@ fi
 
 [ "${LEAN_INIT_NO_CLAUDE:-0}" = 1 ] && exit 0
 command -v claude >/dev/null || exit 0
+
+# Until December 2026 the marketplace was called claude-box, and a home or a
+# project set up then still names it so: the registration would point at this
+# same directory under a name its marketplace.json no longer gives, and the
+# project's settings would enable plugins nothing provides. Both go, and the
+# plugins come back below under the new name. Delete this once no project
+# predates the rename.
+claude plugin marketplace remove claude-box >/dev/null 2>&1 || true
+old=.claude/settings.local.json
+if jq -e '.enabledPlugins // {} | keys | any(endswith("@claude-box"))' "$old" >/dev/null 2>&1; then
+  tmp="$(mktemp)"
+  jq '.enabledPlugins |= with_entries(select(.key | endswith("@claude-box") | not))' "$old" > "$tmp" \
+    && cat "$tmp" > "$old"
+  rm -f "$tmp"
+fi
 
 claude plugin marketplace add "$MARKETPLACE" >/dev/null
 for p in "${PLUGINS[@]}"; do

@@ -21,7 +21,7 @@ LOOGLE=/opt/lean/loogle
 
 [ -x "$LOOGLE/.lake/build/bin/loogle" ] || {
   echo "loogle: no prebuilt Loogle in the Lean image at /opt/lean" >&2
-  echo "loogle: start the session with \`claude-box lean\`; an image built before Loogle needs \`claude-box lean-update\`" >&2
+  echo "loogle: start the session with \`claude-jail lean\`; an image built before Loogle needs \`claude-jail lean-update\`" >&2
   exit 1
 }
 exec lake -d /opt/lean/project env "$LOOGLE/.lake/build/bin/loogle" \

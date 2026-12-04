@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.9
 #
-# The Claude Code image: the workstation (../Dockerfile) with Claude Code on
+# claude-jail: the workstation (../Dockerfile, agent-jail) with Claude Code on
 # top, started through claude-start, which runs it with
 # --dangerously-skip-permissions and sets its defaults (Remote Control on).
 #
@@ -118,7 +118,7 @@ RUN --mount=type=bind,source=claude-permission-hook,target=/tmp/claude-permissio
     install -m 0755 /tmp/claude-permission-hook /usr/local/bin/claude-permission-hook \
  && install -d /etc/claude-code/managed-settings.d \
  && echo '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/usr/local/bin/claude-permission-hook"}]}]}}' \
-      > /etc/claude-code/managed-settings.d/claude-box.json
+      > /etc/claude-code/managed-settings.d/claude-jail.json
 
 # ---- entrypoint -------------------------------------------------------------
 # box-init, from the base, and then claude-start, which writes the image's
@@ -132,7 +132,7 @@ RUN --mount=type=bind,source=claude-start,target=/tmp/claude-start \
 # The base by its own name rather than ${BASE}: podman keys a LABEL step on
 # its text before expansion, so the value would be whichever name built these
 # layers first -- and an image under another IMAGE_PREFIX is these same layers.
-LABEL org.opencontainers.image.title="Claude Code workstation" \
+LABEL org.opencontainers.image.title="claude-jail" \
       org.opencontainers.image.base.name="agent-jail"
 
 USER claude

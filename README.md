@@ -1,10 +1,11 @@
-# Claude Code workstation image
+# agent-jail
 
 A container a coding agent can be dropped into and be productive in
 immediately — Rust, Python and R, data analysis, scraping, LLM evaluation and
-performance work — without stopping to install anything. Claude Code is the
-default; Codex has an image of its own on the same toolchain, so neither agent's
-update holds up the other.
+performance work — without stopping to install anything, and without seeing
+the rest of your disk. `agent-jail` is that workstation; `claude-jail` and
+`codex-jail` are Claude Code and Codex, each in an image of its own on it, so
+neither agent's update holds up the other.
 
 ## Running it
 
@@ -18,35 +19,38 @@ make -f ~/git/claude-code-container/Makefile
 
 The build context is the Makefile's own directory, which leaves the current
 directory free to be the thing that gets mounted. `make install` puts that
-invocation on your PATH as `claude-box`, with this Makefile's path baked in:
+invocation on your PATH twice, with this Makefile's path baked in: as
+`claude-jail`, and as `codex-jail`, which is the same launcher with
+`AGENT=codex`, so every target it runs is the Codex image's:
 
 ```sh
-make install                              # ~/.local/bin, or BINDIR=
-claude-box                                # Claude Code on the current directory
-claude-box -p 'what does this build?'     # its flags, passed through
-claude-box codex -m gpt-5                 # a target first, then the agent's flags
-claude-box shell                          # bash instead
-claude-box WORK=/home/you/src/other       # a make variable, exactly as make takes it
+make install                               # ~/.local/bin, or BINDIR=
+claude-jail                                # Claude Code on the current directory
+claude-jail -p 'what does this build?'     # its flags, passed through
+codex-jail -m gpt-5                        # Codex, and its flags
+claude-jail shell                          # bash instead
+codex-jail update                          # a newer Codex, without starting it
+claude-jail WORK=/home/you/src/other       # a make variable, exactly as make takes it
 ```
 
 An alias cannot do both halves of that, which is why the launcher is a script.
 
 ```sh
-alias claude-box='make -f ~/git/claude-code-container/Makefile'
+alias claude-jail='make -f ~/git/claude-code-container/Makefile'
 ```
 
 An alias takes no arguments — make reads a bare `-m gpt-5` as a target of its
-own, so `claude-box -m gpt-5` starts a session *without* the flag and only then
+own, so `claude-jail -m gpt-5` starts a session *without* the flag and only then
 fails on `No rule to make target 'gpt-5'`. A function with `ARGS="$*"` fixes
-that and gives up the targets, so `claude-box shell` becomes a Claude Code
+that and gives up the targets, so `claude-jail shell` becomes a Claude Code
 session with two stray arguments:
 
 ```sh
-claude-box() { make -f ~/git/claude-code-container/Makefile       ARGS="$*"; }
-codex-box()  { make -f ~/git/claude-code-container/Makefile codex ARGS="$*"; }
+claude-jail() { make -f ~/git/claude-code-container/Makefile       ARGS="$*"; }
+codex-jail()  { make -f ~/git/claude-code-container/Makefile codex ARGS="$*"; }
 ```
 
-The installed launcher keeps both: leading words make would understand — a
+The installed launchers keep both: leading words make would understand — a
 target, or a `VAR=value` assignment — go to make as they are, and from the first
 word it would not understand, everything is the agent's and goes to `ARGS`,
 quoted, so `-p 'two words'` stays one argument and a `$` in a prompt reaches the
@@ -115,7 +119,7 @@ per-project settings, Codex the sessions its `resume` picker offers. With every
 project mounted at a bare `/workspace` they were all one project: `--resume`
 listed the sessions of every directory, and memory written in one was read back
 in the next. Sessions from before the change are still filed under
-`/workspace`, and `claude-box WDIR=/workspace --resume` gets back to them.
+`/workspace`, and `claude-jail WDIR=/workspace --resume` gets back to them.
 
 Every run also checks for a newer release of the agent it is about to start,
 and only that one: `make` asks about Claude Code, `make codex` about Codex. Each
@@ -497,13 +501,14 @@ Lean 4 and Mathlib come prebuilt, so a proof attempt starts with
 
 ```sh
 mkdir ~/proofs/putnam-a1 && cd ~/proofs/putnam-a1
-claude-box lean            # lean-init here, then Claude Code
-claude-box lean-update     # later: move to the newest Mathlib release
+claude-jail lean           # lean-init here, then Claude Code
+codex-jail lean            # the same project, with Codex
+claude-jail lean-update    # later: move to the newest Mathlib release
 ```
 
 The toolchain, the built Mathlib, the Lean REPL, Loogle and the two plugins are
 an image of their own, `agent-jail-lean`, built from `lean/Dockerfile` by the
-first `claude-box lean` (about 11 GB). It is never run. Once it exists, every
+first `claude-jail lean` (about 11 GB). It is never run. Once it exists, every
 container gets it mounted read-only at `/opt/lean`, and its toolchain a second
 time under `/opt/elan/toolchains`, where elan looks. A mount costs a session
 nothing, and nothing in the agents' images changes when Mathlib does, or the
@@ -524,7 +529,7 @@ is the image's own layers, neither copied nor remapped.
 `.lake/packages` there, so every problem gets a directory of its own without a
 Mathlib of its own. An existing Lake project keeps its own files; if it pins a
 different Mathlib, `lake exe cache get` fetches that one as usual. After a
-`lean-update`, running `claude-box lean` again in a directory lean-init set up
+`lean-update`, running `claude-jail lean` again in a directory lean-init set up
 moves it to the new Mathlib, unless you have edited its lakefile, in which case
 it says so and leaves that to you.
 
@@ -534,13 +539,15 @@ both stay off unless a directory turns them on:
 | | Every session | Where it is on |
 |---|---|---|
 | `lean` skill | 166 characters of skill description; no process, no hook | everywhere, so a session asked to prove something knows all this is here |
-| `lean-lsp@claude-box` | lean-lsp-mcp: 3 kB of server instructions, 23 tools and a process; Loogle is a second one, started by the first search | directories `lean-init` ran in |
-| `lean4@claude-box` | lean4-skills: 3 kB of command descriptions, hooks on every prompt and Bash call | directories `lean-init` ran in |
+| `lean-lsp@agent-jail` | lean-lsp-mcp: 3 kB of server instructions, 23 tools and a process; Loogle is a second one, started by the first search | directories `lean-init` ran in |
+| `lean4@agent-jail` | lean4-skills: 3 kB of command descriptions, hooks on every prompt and Bash call | directories `lean-init` ran in |
 
 `lean-init` enables the plugins at local scope, in the directory's
-`.claude/settings.local.json`, so after `claude-box lean` has run once, plain
-`claude-box` in that directory loads them too. The setting is for that exact
-path, not its subdirectories. A session that runs `lean-init` itself, because it
+`.claude/settings.local.json`, so after `claude-jail lean` has run once, plain
+`claude-jail` in that directory loads them too. The setting is for that exact
+path, not its subdirectories. The marketplace was called `claude-box` before
+the rename; in a directory set up then, `claude-jail lean` once more moves it
+to the new name. A session that runs `lean-init` itself, because it
 was asked to prove something, has to wait for `/reload-plugins`, which only you
 can type. Until then it works through `lake env lean` from Bash, which the skill
 says how to do.
@@ -648,7 +655,7 @@ valgrind --tool=callgrind --callgrind-out-file=a.out ./bench && callgrind_annota
 
 ## Build options
 
-Everything optional is a build arg of the workstation image, all default to on
+Everything optional is a build arg of `agent-jail`, all default to on
 except `WITH_TORCH`:
 `WITH_LATEX` (TeX Live), `WITH_R` (R and the CRAN set),
 `WITH_RUST` (rustup and cargo tooling), `WITH_BROWSERS` (Chromium and both
@@ -690,7 +697,7 @@ label go, so other projects' are left alone, and only ones no container is
 running from. A version a session is still using is collected by the first
 build after that session ends, which the next start's update check already is.
 Tag a version to keep it. The last run's output is in
-`~/.cache/claude-box/prune.log`.
+`~/.cache/agent-jail/prune.log`.
 
 `make prune` is the manual version, without the label: every untagged image no
 container is running from, which includes an old Lean image after
@@ -843,7 +850,7 @@ three nameservers, and so every lookup fails — while IPv6, which pasta
 configured correctly, works the whole time. To see it for what it is:
 
 ```sh
-claude-box shell -c 'getent hosts api.anthropic.com; cat /proc/net/route'
+claude-jail shell -c 'getent hosts api.anthropic.com; cat /proc/net/route'
 ```
 
 The Makefile hands pasta the address explicitly, which makes it assign that

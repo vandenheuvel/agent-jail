@@ -14,15 +14,15 @@ toolchain, or build Mathlib:
   project with Mathlib and the Lean REPL fully built; its `lean-toolchain` and
   `lake-manifest.json` say which versions. If `/opt/lean` is empty, this session
   was started without the Lean image: ask the user to restart it with
-  `claude-box lean`, which builds the image the first time. Do not install Lean
+  `claude-jail lean`, which builds the image the first time. Do not install Lean
   yourself.
 - Mathlib's source, for reading and `rg`:
   `/opt/lean/project/.lake/packages/mathlib/Mathlib`.
 - `loogle`: Mathlib search by name, type pattern or subterm, local and
   unlimited (see *Finding lemmas*).
 - Two Claude Code plugins, off until a project turns them on:
-  `lean-lsp@claude-box` (the lean-lsp-mcp server, whose tools are named
-  `lean_*`) and `lean4@claude-box` (lean4-skills: `/lean4:prove`,
+  `lean-lsp@agent-jail` (the lean-lsp-mcp server, whose tools are named
+  `lean_*`) and `lean4@agent-jail` (lean4-skills: `/lean4:prove`,
   `/lean4:autoprove`, `/lean4:formalize`, `/lean4:autoformalize`, ...).
 
 ## Setting up

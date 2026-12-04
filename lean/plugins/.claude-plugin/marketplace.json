@@ -1,8 +1,8 @@
 {
-  "name": "claude-box",
-  "owner": { "name": "claude-box image" },
+  "name": "agent-jail",
+  "owner": { "name": "agent-jail" },
   "metadata": {
-    "description": "Plugins baked into the claude-box image. Both are off until a project turns them on, which is what lean-init does."
+    "description": "Plugins baked into the agent-jail Lean image. Both are off until a project turns them on, which is what lean-init does."
   },
   "plugins": [
     {

@@ -1,9 +1,10 @@
-# Build and run the Claude Code workstation image, and its Codex twin.
+# Build and run the agent jails: claude-jail and codex-jail, Claude Code and
+# Codex each in an image of its own on agent-jail, the workstation they share.
 #
 #   make              Claude Code on the current directory (builds first if needed)
 #   make codex        Codex instead, in its own image on the same toolchain
 #   make lean         Claude Code with the Lean tools on for this directory
-#   make install      put a `claude-box` launcher on PATH, for use from anywhere
+#   make install      put claude-jail and codex-jail on PATH, for use from anywhere
 #   make shell        bash in the Claude Code image instead of either agent
 #   make bench        shell with the capabilities perf and bpftrace need
 #   make update       refresh Claude Code (AGENT=codex: Codex); also checked
@@ -32,6 +33,10 @@ REF_claude       := $(IMAGE_PREFIX)claude-jail:$(TAG)
 REF_codex        := $(IMAGE_PREFIX)codex-jail:$(TAG)
 AGENTNAME_claude := Claude Code
 AGENTNAME_codex  := Codex
+# What each image's ENTRYPOINT runs after box-init, for a target that puts
+# something in front of it (lean).
+ENTRY_claude     := claude-start
+ENTRY_codex      := codex
 
 # Which agent's image a target uses, the directory it is built from. A target
 # builds and checks only its own: the start-up check in front of Claude Code
@@ -164,7 +169,7 @@ endif
 # sessions as the plain absolute path.
 #
 # Sessions from before this are filed under /workspace itself, and
-# `claude-box WDIR=/workspace --resume` is how to get back to one.
+# `claude-jail WDIR=/workspace --resume` is how to get back to one.
 WORK    ?= $(CURDIR)
 WDIR    ?= /workspace$(shell cd -- "$(WORK)" 2>/dev/null && pwd)
 
@@ -224,7 +229,7 @@ GITFLAGS := $(if $(wildcard $(HOME)/.gitconfig),-v $(HOME)/.gitconfig:/home/clau
 LEANREF     := $(IMAGE_PREFIX)agent-jail-lean:$(TAG)
 MATHLIB_REV ?=
 LEANTC       = $(shell $(ENGINE) image inspect $(LEANREF) \
-                 --format '{{index .Config.Labels "org.claude-box.lean-toolchain"}}' 2>/dev/null)
+                 --format '{{index .Config.Labels "org.agent-jail.lean-toolchain"}}' 2>/dev/null)
 leanmount    = --mount type=image,source=$(LEANREF),target=/opt/lean \
                --mount type=image,source=$(LEANREF),target=/opt/elan/toolchains/$(1),$(SUBPATH)toolchains/$(1)
 leanflags    = $(if $(1),$(call leanmount,$(1)))
@@ -241,7 +246,7 @@ LEANFLAGS    = $(call leanflags,$(subst :,---,$(subst /,--,$(LEANTC))))
 # minutes, remembered in a stamp file per image.
 UPDATE     ?= 1
 UPDATE_AGE ?= 0
-STAMPDIR   ?= $(HOME)/.cache/claude-box
+STAMPDIR   ?= $(HOME)/.cache/agent-jail
 STAMP       = $(STAMPDIR)/updated-$(subst :,_,$(subst /,_,$(REF)))
 
 # Extra arguments for the workstation's build: the WITH_* build args, --no-cache.
@@ -284,7 +289,7 @@ PRUNEBG = mkdir -p '$(STAMPDIR)'; \
     && $(ENGINE) image prune -f --filter "label=org.opencontainers.image.title=$$t" \
   ) </dev/null >'$(STAMPDIR)/prune.log' 2>&1 &
 
-# Attach a terminal only when there is one. `claude-box -p '...'` from a script
+# Attach a terminal only when there is one. `claude-jail -p '...'` from a script
 # or a pipe has no tty, and -it there makes the engine warn and Claude Code
 # render escape codes into the captured output.
 TTYFLAGS := $(shell [ -t 0 ] && echo -it || echo -i)
@@ -464,7 +469,7 @@ RUN = $(SYNC) $(ENGINE) run --rm --init --pids-limit=-1 $(TTYFLAGS) \
 # gone, however it ended; screen and tmux pass each one on to the terminal
 # outside, and one that is already off stays off. The alternate screen is left
 # alone, since switching out of it would hide whatever the crash printed. With
-# no terminal, as under `claude-box -p ... | less`, nothing is written, and the
+# no terminal, as under `claude-jail -p ... | less`, nothing is written, and the
 # exit status is the engine's either way.
 TTYRESET = s=$$?; [ ! -t 1 ] || printf '\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[<u\033[>4m\033[?25h'; exit $$s
 
@@ -490,14 +495,15 @@ codex: AGENT := codex
 codex: check-update home $(SECCOMPFILE)
 	$(RUN) $(REF) $(ARGS); $(TTYRESET)
 
-## lean: Claude Code on $(WORK) with the Lean tools on, after lean-init there
+## lean: Claude Code (AGENT=codex: Codex) on $(WORK) with the Lean tools on, after lean-init there
 # lean-init makes the directory a Lean project on the Lean image's prebuilt
 # Mathlib and enables the Lean plugins for it, in its .claude/settings.local.json.
 # So this target is only needed once per directory: plain `make` there keeps
 # them from then on, and every other directory never loads them. The first one
-# anywhere builds the Lean image.
+# anywhere builds the Lean image. Codex gets the project and Loogle; the
+# plugins are Claude Code's, and lean-init skips them where there is no claude.
 lean: lean-image check-update home $(SECCOMPFILE)
-	$(RUN) --entrypoint box-init $(REF) bash -c 'lean-init && exec claude-start "$$@"' claude $(ARGS); $(TTYRESET)
+	$(RUN) --entrypoint box-init $(REF) bash -c 'lean-init && exec $(ENTRY_$(AGENT)) "$$@"' $(ENTRY_$(AGENT)) $(ARGS); $(TTYRESET)
 
 # The Lean image, built only when it is absent, as `image` is.
 lean-image:
@@ -637,17 +643,20 @@ bench: RUNARGS += --cap-add=PERFMON --cap-add=SYS_PTRACE --cap-add=SYS_ADMIN \
                   --security-opt seccomp=unconfined --ulimit memlock=-1:-1
 bench: shell
 
-## install: put a `claude-box` launcher in $(BINDIR), for use from any directory
-# Generated from claude-box.in with this Makefile's path baked in, so the
-# launcher keeps working from any directory and there is still exactly one
-# place that knows how to start the container.
+## install: put claude-jail and codex-jail in $(BINDIR), for use from any directory
+# Both generated from jail.in with this Makefile's path baked in, so the
+# launchers keep working from any directory and there is still exactly one
+# place that knows how to start the container. They differ only in AGENT.
 BINDIR ?= $(HOME)/.local/bin
 install:
 	@mkdir -p $(BINDIR)
-	@sed 's|@MAKEFILE@|$(THIS)|g' $(CTX)/claude-box.in > $(BINDIR)/claude-box
-	@chmod 0755 $(BINDIR)/claude-box
-	@sh -n $(BINDIR)/claude-box
-	@echo "installed $(BINDIR)/claude-box -- run it from any project directory"
+	@for a in claude codex; do \
+	   case $$a in claude) n='Claude Code';; codex) n='Codex';; esac; \
+	   sed -e 's|@MAKEFILE@|$(THIS)|g' -e "s|@AGENT@|$$a|g" -e "s|@AGENTNAME@|$$n|g" \
+	     $(CTX)/jail.in > $(BINDIR)/$$a-jail \
+	   && chmod 0755 $(BINDIR)/$$a-jail && sh -n $(BINDIR)/$$a-jail || exit 1; \
+	 done
+	@echo "installed $(BINDIR)/claude-jail and $(BINDIR)/codex-jail -- run them from any project directory"
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
 	  *) echo "note: $(BINDIR) is not on PATH";; esac
 
@@ -728,7 +737,7 @@ help:
 	@echo "           WDIR=$(WDIR) (WORK inside the container)"
 	@echo "           UPDATE=$(UPDATE) UPDATE_AGE=$(UPDATE_AGE) (start-up update check)"
 	@echo
-	@echo "Examples:"
+	@echo "Examples (claude-jail and codex-jail, once installed, take the same words):"
 	@echo "  make                                  Claude Code on the current directory"
 	@echo "  make codex                            Codex on the current directory"
 	@echo "  make update AGENT=codex               refresh Codex without starting it"
