@@ -31,7 +31,7 @@
 #   STEP 57/64: ADD https://...           #12 [57/64] ADD https://...
 #   --> Using cache 3a4b...               #12 CACHED
 #   --> 3a4b...  (ran, or fetched)        #12 DONE 0.3s
-#   COMMIT claude-code:latest             #20 exporting to image
+#   COMMIT claude-jail:latest             #20 exporting to image
 #
 # In a build of more than one stage, podman puts the stage in front of each
 # STEP and COMMIT line, `[1/2] STEP 3/6: RUN ...`, and numbers the steps of each
@@ -39,6 +39,11 @@
 # whose result is unchanged leaves the one after it in the cache, so a rebuild
 # in one says nothing about the next. Before this was read, a Dockerfile with a
 # second stage showed a clock and nothing else for as long as the build took.
+#
+# The command may also run more than one build, one after another, as `make
+# build` does: the workstation, then an agent's image on it. Each is followed
+# as a build of its own in the same way. podman's next build shows itself by its
+# stage changing, BuildKit's by loading its build definition again.
 #
 # The first line to stay says why the build is running. An agent release shows
 # up as the registry ADD near the end missing the cache; any other first miss
@@ -132,7 +137,8 @@ follow() {
 		if [ "$st" != "$stage" ]; then
 			stage=$st stages=${5-} first=0 cached=() from=()
 		fi
-		cur=$k total=$2 settled=0 run=0 log=()
+		# A step after the image was written is the next build's.
+		cur=$k total=$2 settled=0 run=0 writing=0 log=()
 		case $text in
 		FROM\ *) from[k]=1 ;;
 		RUN\ *) run=1 ;;
@@ -176,6 +182,9 @@ follow() {
 		elif [[ $line =~ $re_bk ]]; then
 			k=${vstep[BASH_REMATCH[1]]-0}
 			case ${BASH_REMATCH[2]} in
+			'[internal] load build definition'*)
+				# The next build: its steps are numbered from 1 again
+				cur=0 total=0 first=0 cached=() from=() vstep=() ;;
 			CACHED) cached[k]=1 ;;
 			ERROR*|CANCELED) ;;
 			'exporting to image'*) writing=1 what='writing the image' ;;

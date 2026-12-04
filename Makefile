@@ -1,12 +1,14 @@
-# Build and run the Claude Code workstation image.
+# Build and run the Claude Code workstation image, and its Codex twin.
 #
 #   make              Claude Code on the current directory (builds first if needed)
-#   make codex        Codex instead, same image and same directory
+#   make codex        Codex instead, in its own image on the same toolchain
 #   make lean         Claude Code with the Lean tools on for this directory
 #   make install      put a `claude-box` launcher on PATH, for use from anywhere
-#   make shell        bash in the image instead of either agent
+#   make shell        bash in the Claude Code image instead of either agent
 #   make bench        shell with the capabilities perf and bpftrace need
-#   make update       refresh both agents (also checked before every run)
+#   make update       refresh Claude Code (AGENT=codex: Codex); also checked
+#                     before every run of that agent
+#   make base         rebuild just the workstation image both agents are on
 #   make prune        reclaim the disk earlier builds are still holding
 #   make help         everything else
 #
@@ -14,9 +16,38 @@
 # the image is built if it is missing, and the home volume is created and
 # repaired as needed.
 
-IMAGE   ?= claude-code
-TAG     ?= latest
-REF     := $(IMAGE):$(TAG)
+# Three images, one on another. The workstation, every tool and no agent, is
+# the Dockerfile here, tagged agent-jail. Each agent's image is a Dockerfile of
+# its own in a directory named for the agent, FROM the workstation, holding
+# that agent alone: claude/ tagged claude-jail, codex/ tagged codex-jail. The
+# Lean image, mounted into both, is agent-jail-lean (see LEANREF).
+#
+# IMAGE_PREFIX goes in front of every name: a registry and namespace to push to
+# and pull from (IMAGE_PREFIX=ghcr.io/you/), or a throwaway name for a test
+# build (IMAGE_PREFIX=test-) that leaves the real images alone.
+IMAGE_PREFIX ?=
+TAG          ?= latest
+BASEREF          := $(IMAGE_PREFIX)agent-jail:$(TAG)
+REF_claude       := $(IMAGE_PREFIX)claude-jail:$(TAG)
+REF_codex        := $(IMAGE_PREFIX)codex-jail:$(TAG)
+AGENTNAME_claude := Claude Code
+AGENTNAME_codex  := Codex
+
+# Which agent's image a target uses, the directory it is built from. A target
+# builds and checks only its own: the start-up check in front of Claude Code
+# never asks about Codex, and the other way round.
+#
+# `make codex` sets it for itself and everything it depends on; give it on the
+# command line for any other target -- `make update AGENT=codex`, `make shell
+# AGENT=codex`. Plain `:=` rather than `?=`, so an AGENT in the environment,
+# which some other tool may well have set, cannot pick the image. Recursive `=`
+# for everything derived from it, so that a target's own value is the one read.
+AGENT     := claude
+ifeq ($(origin REF_$(AGENT)),undefined)
+$(error AGENT is claude or codex, not '$(AGENT)')
+endif
+REF        = $(REF_$(AGENT))
+AGENTNAME  = $(AGENTNAME_$(AGENT))
 
 # This file, and the directory holding it. The build context is that directory
 # rather than $(CURDIR), so `make -f /path/to/Makefile` works from inside
@@ -190,7 +221,7 @@ GITFLAGS := $(if $(wildcard $(HOME)/.gitconfig),-v $(HOME)/.gitconfig:/home/clau
 # no mounts, and everything but Lean works as before. The flags are a function
 # of their own because a comma inside $(if ...) splits its arguments, and every
 # --mount is full of them.
-LEANREF     := $(IMAGE)-lean:$(TAG)
+LEANREF     := $(IMAGE_PREFIX)agent-jail-lean:$(TAG)
 MATHLIB_REV ?=
 LEANTC       = $(shell $(ENGINE) image inspect $(LEANREF) \
                  --format '{{index .Config.Labels "org.claude-box.lean-toolchain"}}' 2>/dev/null)
@@ -199,42 +230,48 @@ leanmount    = --mount type=image,source=$(LEANREF),target=/opt/lean \
 leanflags    = $(if $(1),$(call leanmount,$(1)))
 LEANFLAGS    = $(call leanflags,$(subst :,---,$(subst /,--,$(LEANTC))))
 
-# Start-up update check. The Dockerfile ends with an ADD of the registry's
-# `latest` metadata for Claude Code and then for Codex, so each published version
-# is its own layer's cache key: re-running the build is a cache hit all the way
-# down until a new release appears, and only then do npm layers rebuild -- the
-# one that published, plus Codex's below it if Claude Code is what moved.
-# Nothing in the toolchain is compiled again. UPDATE=0 skips the check
-# for a single run; UPDATE_AGE=N checks at most once every N minutes, remembered
-# in a stamp file.
+# Start-up update check: `make build`, the workstation and then the agent's
+# image on it. Each agent's Dockerfile starts with an ADD of the registry's
+# `latest` metadata for that agent, so the published version is its install
+# layer's cache key: both builds are a cache hit all the way down until a new
+# release appears, and only then does that one npm layer rebuild, with the few
+# small ones after it. Nothing in the toolchain is compiled again, and the other
+# agent's release is never looked up. UPDATE=0
+# skips the check for a single run; UPDATE_AGE=N checks at most once every N
+# minutes, remembered in a stamp file per image.
 UPDATE     ?= 1
 UPDATE_AGE ?= 0
 STAMPDIR   ?= $(HOME)/.cache/claude-box
-STAMP      := $(STAMPDIR)/updated-$(subst :,_,$(subst /,_,$(REF)))
+STAMP       = $(STAMPDIR)/updated-$(subst :,_,$(subst /,_,$(REF)))
 
+# Extra arguments for the workstation's build: the WITH_* build args, --no-cache.
+# An agent's image rebuilds whenever the workstation under it changes, so it
+# takes none of its own.
 BUILDARGS ?=
 
-# check-update reads the build's log to show how far along it is (see
+# check-update reads the builds' log to show how far along they are (see
 # build-progress.sh), and needs it one line per event. podman's always is.
 # BuildKit's is too when written into a pipe, but only by default, and a
-# BUILDKIT_PROGRESS in the environment would change it, so it is asked for.
-PLAIN   := $(if $(IS_PODMAN),,--progress=plain)
+# BUILDKIT_PROGRESS in the environment would change it, so it is asked for, as
+# PROGRESS, which every build takes.
+PLAIN    := $(if $(IS_PODMAN),,--progress=plain)
+PROGRESS ?=
 
-BUILD = DOCKER_BUILDKIT=1 $(ENGINE) build $(FORMAT) \
-          --build-arg USER_UID=$(BUILD_UID) --build-arg USER_GID=$(BUILD_GID) \
-          $(BUILDARGS) -t $(REF) $(CTX)
+BUILD = DOCKER_BUILDKIT=1 $(ENGINE) build $(FORMAT) $(PROGRESS)
 
 # What every build and pull of $(REF) ends with: the versions of it that were
 # replaced, pruned in the background, so the session an update was checked for
 # starts without waiting on the delete -- a start with a prune running beside
 # it measured no slower than one without. It is `make prune` narrowed to images
 # carrying $(REF)'s title label, read off $(REF) rather than repeated here, so
-# another project's untagged images are left alone. The step images of an old
-# build carry no label, but podman takes them along with it once nothing else
-# is built on them. A version a running session is still using is skipped, and
-# the first build after that session ends collects it -- the next update check
-# is enough, since it runs a build even when there is nothing new. Tag a version
-# to keep it. The last run's output is in $(STAMPDIR)/prune.log.
+# another project's untagged images are left alone, and so are the other
+# agent's, whose title is its own. The step images of an old build carry no
+# label, but podman takes them along with it once nothing else is built on them
+# -- and so an old workstation, once neither agent's image is on it. A version
+# a running session is still using is skipped, and the first build after that
+# session ends collects it -- the next update check is enough, since it runs a
+# build even when there is nothing new. Tag a version to keep it. The last
+# run's output is in $(STAMPDIR)/prune.log.
 #
 # The Lean image is not included: containers mount it rather than run it, and a
 # mount does not count as use, so a prune removes an old Lean image even from
@@ -432,7 +469,7 @@ RUN = $(SYNC) $(ENGINE) run --rm --init --pids-limit=-1 $(TTYFLAGS) \
 TTYRESET = s=$$?; [ ! -t 1 ] || printf '\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1004l\033[?2004l\033[<u\033[>4m\033[?25h'; exit $$s
 
 .DEFAULT_GOAL := run
-.PHONY: run image home update check-update build slim minimal rebuild shell \
+.PHONY: run image home update check-update base build slim minimal rebuild shell \
         codex lean lean-image lean-update bench versions size install push pull \
         prune clean help
 
@@ -440,17 +477,18 @@ TTYRESET = s=$$?; [ ! -t 1 ] || printf '\033[?1000l\033[?1002l\033[?1003l\033[?1
 run: check-update home $(SECCOMPFILE)
 	$(RUN) $(REF) $(ARGS); $(TTYRESET)
 
-## codex: Codex on $(WORK), in the same image and the same home volume
-# The image's ENTRYPOINT is Claude Code, so the second agent is an override of it
-# rather than a second image -- same mounts, same forwarded environment, same
-# /home/claude, so both agents' logins and history sit in the one volume. Every
-# override keeps box-init in front of its command, as the ENTRYPOINT has it, so
-# that each container gets the same set-up whatever it runs.
+## codex: Codex on $(WORK), in its own image and the same home volume
+# The Codex image is the same workstation with Codex on it in place of Claude
+# Code, and its ENTRYPOINT is `box-init codex`. Everything else is shared -- same
+# mounts, same forwarded environment, same /home/claude, so both agents' logins
+# and history sit in the one volume. AGENT is set for the prerequisites too, so
+# the update check, and the first build, are of the Codex image alone.
 # Codex sandboxes its own command execution and needs nothing here to do it
 # beyond the MASKFLAGS every target already gets: unlike `bench` this adds no
 # capability and relaxes the seccomp profile no further than every target does.
+codex: AGENT := codex
 codex: check-update home $(SECCOMPFILE)
-	$(RUN) --entrypoint box-init $(REF) codex $(ARGS); $(TTYRESET)
+	$(RUN) $(REF) $(ARGS); $(TTYRESET)
 
 ## lean: Claude Code on $(WORK) with the Lean tools on, after lean-init there
 # lean-init makes the directory a Lean project on the Lean image's prebuilt
@@ -487,15 +525,19 @@ lean-update:
 	   -t $(LEANREF) $(CTX)/lean
 
 # Build only when the image is absent, so the first `make` is self-contained
-# and every later one starts in a second. `make build` forces a rebuild.
+# and every later one starts in a second. `make build` forces a rebuild. The
+# second agent's first build is quick: the workstation is already there, and
+# its image is one npm install on it. AGENT is passed on by hand to every
+# recursive make here, since a value `make codex` set for itself does not reach
+# one.
 image:
 	@$(ENGINE) image inspect $(REF) >/dev/null 2>&1 || { \
 	  echo "==> $(REF) not found; building it once (this takes a while)"; \
-	  $(MAKE) -f $(THIS) build; }
+	  $(MAKE) -f $(THIS) build AGENT=$(AGENT); }
 
-## update: pull newer agents into the image -- no full rebuild
+## update: pull a newer Claude Code into its image, AGENT=codex for Codex -- no full rebuild
 update:
-	$(MAKE) -f $(THIS) build
+	$(MAKE) -f $(THIS) build AGENT=$(AGENT)
 
 # The same check, quiet and throttled, in front of every session. It must never
 # be the reason the container will not start: a flight with no network, or a
@@ -509,8 +551,8 @@ check-update: image
 ifneq ($(UPDATE),0)
 	@if [ "$(UPDATE_AGE)" -gt 0 ] 2>/dev/null \
 	   && [ -n "$$(find '$(STAMP)' -newermt '-$(UPDATE_AGE) minutes' 2>/dev/null)" ]; then :; else \
-	  echo "==> checking for newer agents"; \
-	  if $(CTX)/build-progress.sh $(MAKE) -s -f $(THIS) build BUILDARGS=$(PLAIN); then \
+	  echo "==> checking for a newer $(AGENTNAME)"; \
+	  if $(CTX)/build-progress.sh $(MAKE) -s -f $(THIS) build AGENT=$(AGENT) PROGRESS=$(PLAIN); then \
 	    mkdir -p '$(STAMPDIR)' && touch '$(STAMP)'; \
 	  else \
 	    echo "==> update check failed; starting the image as it is"; \
@@ -539,7 +581,9 @@ endif
 # SECCOMPALLOW taken out of whatever rule named it and allowed by one rule of
 # its own. jq comes from the image, so the host needs nothing. Derived again
 # when the host's profile changes -- a containers-common upgrade -- or this
-# file does, which is where SECCOMPALLOW lives.
+# file does, which is where SECCOMPALLOW lives. Either image will do, and it is
+# the one the target starting a container is about to run, so `make codex`
+# never builds the Claude Code image for jq.
 ifneq ($(SECCOMPFILE),)
 $(SECCOMPFILE): $(SECCOMPBASE) $(THIS) | image
 	@mkdir -p '$(@D)'
@@ -548,9 +592,14 @@ $(SECCOMPFILE): $(SECCOMPBASE) $(THIS) | image
 	   --args $(SECCOMPALLOW) <'$<' >'$@.tmp' && mv '$@.tmp' '$@'
 endif
 
-## build: (re)build the image, every optional component, and prune what it replaced
-build:
-	$(BUILD)
+## base: (re)build the workstation both agents' images are built on, every optional component
+base:
+	$(BUILD) --build-arg USER_UID=$(BUILD_UID) --build-arg USER_GID=$(BUILD_GID) \
+	  $(BUILDARGS) -t $(BASEREF) $(CTX)
+
+## build: (re)build the workstation, then AGENT's image on it, and prune what that replaced
+build: base
+	$(BUILD) --build-arg BASE=$(BASEREF) -t $(REF) $(CTX)/$(AGENT)
 	@$(PRUNEBG)
 
 ## slim: skip the three largest optional layers (LaTeX, Ghidra, browser)
@@ -564,11 +613,11 @@ minimal: BUILDARGS += --build-arg WITH_LATEX=0 --build-arg WITH_R=0 \
                       --build-arg WITH_WEBDEV=0
 minimal: build
 
-## rebuild: build ignoring the layer cache
+## rebuild: the workstation from scratch, on a freshly pulled base image, then AGENT's image on it
 rebuild: BUILDARGS += --no-cache --pull
 rebuild: build
 
-## shell: bash in the image instead of either agent
+## shell: bash in the Claude Code image instead of either agent (AGENT=codex: the Codex one)
 shell: check-update home $(SECCOMPFILE)
 	$(RUN) --entrypoint box-init $(REF) bash $(ARGS); $(TTYRESET)
 
@@ -602,11 +651,11 @@ install:
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
 	  *) echo "note: $(BINDIR) is not on PATH";; esac
 
-## versions: print the versions of the headline tools
+## versions: print the versions of the headline tools, AGENT's among them
 # Deliberately `bash -c`, not `bash -lc`: Debian's /etc/profile overwrites PATH.
 versions: image
 	@$(ENGINE) run --rm $(LEANFLAGS) --entrypoint bash $(REF) -c '\
-	  for c in "claude --version" "codex --version" "python3 --version" "rustc --version" \
+	  for c in "$(AGENT) --version" "python3 --version" "rustc --version" \
 	           "Rscript --version" "node --version" "quarto --version" \
 	           "gh --version" "duckdb --version" "hyperfine --version" \
 	           "valgrind --version" "perf --version" "bwrap --version" \
@@ -622,7 +671,7 @@ size: image
 	@$(ENGINE) history --human --format '{{.Size}}\t{{.CreatedBy}}' $(REF) \
 	  | sed 's/#(nop) *//' | cut -c1-140
 
-## push / pull: move the image to and from a registry (set IMAGE=host/name)
+## push / pull: move AGENT's image to and from a registry (set IMAGE_PREFIX=host/namespace/)
 push:
 	$(ENGINE) push $(REF)
 pull:
@@ -660,11 +709,12 @@ prune:
 	 $(ENGINE) image prune -f; \
 	 echo "==> free on $$root: $$before -> $$(free)"
 
-## clean: remove both images and the persistent home volume
-# The home volume holds the container's Claude Code login. Removing it means
-# logging in again on the next run.
+## clean: remove every image and the persistent home volume
+# The home volume holds both agents' logins. Removing it means logging in again
+# on the next run. One rmi each, agents before the workstation they are built
+# on, so that an image never built is no reason to keep the rest.
 clean:
-	-$(ENGINE) rmi $(REF) $(LEANREF)
+	-$(foreach i,$(REF_claude) $(REF_codex) $(BASEREF) $(LEANREF),$(ENGINE) rmi $(i);)
 	-$(ENGINE) volume rm $(HOMEVOL)
 
 help:
@@ -672,13 +722,16 @@ help:
 	@grep -E '^## ' $(THIS) | sed 's/^## /  /'
 	@echo
 	@echo "Engine:    $(ENGINE)$(if $(IS_PODMAN), (rootless podman: keep-id + --format docker))"
-	@echo "Variables: IMAGE=$(IMAGE) WORK=$(WORK) HOMEVOL=$(HOMEVOL) BINDIR=$(BINDIR)"
+	@echo "Images:    $(BASEREF) $(REF_claude) $(REF_codex) $(LEANREF)"
+	@echo "Variables: IMAGE_PREFIX=$(IMAGE_PREFIX) WORK=$(WORK) HOMEVOL=$(HOMEVOL) BINDIR=$(BINDIR)"
+	@echo "           AGENT=$(AGENT) (claude or codex: the image build, update, shell and the like use)"
 	@echo "           WDIR=$(WDIR) (WORK inside the container)"
 	@echo "           UPDATE=$(UPDATE) UPDATE_AGE=$(UPDATE_AGE) (start-up update check)"
 	@echo
 	@echo "Examples:"
 	@echo "  make                                  Claude Code on the current directory"
 	@echo "  make codex                            Codex on the current directory"
+	@echo "  make update AGENT=codex               refresh Codex without starting it"
 	@echo "  make lean                             Claude Code with the Lean tools on"
 	@echo "  make lean-update MATHLIB_REV=v4.33.0  the Lean image on another Mathlib"
 	@echo "  make ARGS=--continue                  the last session in this directory"

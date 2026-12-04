@@ -1,14 +1,21 @@
 # syntax=docker/dockerfile:1.9
 #
-# Claude Code workstation image.
+# The workstation image: every tool, and no coding agent.
 #
 # Goal: a container a coding agent can be dropped into and be immediately
 # productive on Rust / Python / R projects, data analysis, web scraping and LLM
 # evaluation, without ever needing to stop and `apt-get install` mid-task.
-# Claude Code is the entrypoint, through claude-start, which starts it with
-# --dangerously-skip-permissions and sets its defaults (Remote Control on);
-# Codex is installed beside it and is one --entrypoint away (`make codex`),
-# sharing the toolchain and the home volume.
+#
+# The agents are images of their own, each built FROM this one by a Dockerfile
+# of its own, so that neither image carries the other agent and a release of
+# one rebuilds nothing of the other:
+#
+#   claude/Dockerfile   Claude Code, the entrypoint through claude-start
+#   codex/Dockerfile    Codex
+#
+# The Makefile tags this image agent-jail and the two on it claude-jail and
+# codex-jail, and builds this one first every time it builds an agent's, which
+# is how an edit here reaches them.
 #
 # Build knobs (see README for sizes):
 #   WITH_LATEX=0     drop the TeX Live layer
@@ -1036,124 +1043,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-${TARGE
     fi
 ENV RUSTICL_ENABLE=radeonsi
 
-# ---- coding agents ----------------------------------------------------------
-# Claude Code and Codex, last and a layer each, because these are the layers
-# that change daily. ADD of the registry's `latest` metadata makes the published
-# version that layer's cache key, so a rebuild picks up a new release instead of
-# silently serving a stale one -- and the Makefile's start-up check is a cache
-# hit down the whole file until one of the two publishes. Cache invalidation
-# runs downwards, so Codex is the cheaper one to put last: a Codex release
-# rebuilds only its own layer, and a Claude Code release rebuilds both, which is
-# two npm installs and nothing else.
-#
-# Both layers then make the npm prefix writable for the container user with a
-# find rather than `chmod -R`, and that one choice is most of what an update
-# costs. chmod calls fchmodat on every file it visits, whether the mode changes
-# or not, and on the overlay filesystem a build runs on that copies the file up
-# into the layer being built. Over /opt/npm-global -- promptfoo alone is 2.6 GB
-# -- it made each of these layers a 3.7 GB copy of the whole npm tree, written
-# and committed twice for every Claude Code release. The find is a+rwX spelled
-# as a test, a missing rw bit or a directory or executable missing an x bit, so
-# it touches only what npm just unpacked and each layer is the size of its agent.
-#
-# --allow-scripts names the one package whose postinstall this image genuinely
-# depends on: it replaces bin/claude.exe with the native binary for the
-# platform. npm 11.19 still runs unreviewed install scripts and only warns
-# about them, but the warning is the announcement of a stricter default, and
-# under that default the skip is silent -- the build would succeed and ship a
-# placeholder stub instead of `claude`. Naming the package also keeps the
-# warning out of every start-up update check. `claude --version` then proves
-# the native binary actually landed, so the failure is a failed build rather
-# than a broken image.
-ADD https://registry.npmjs.org/@anthropic-ai/claude-code/latest /tmp/cc-latest.json
-RUN --mount=type=cache,target=/opt/npm-cache,sharing=locked,id=npm-${TARGETARCH} \
-    npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
- && claude --version \
- && find /opt/npm-global ! -type l \
-      \( ! -perm -0666 -o \( -type d -o -perm /0111 \) ! -perm -0111 \) \
-      -exec chmod a+rwX {} + \
- && rm /tmp/cc-latest.json \
- && chown -R "$USER_UID:$USER_GID" "/home/$USERNAME"
-
-# Codex takes no --allow-scripts, and that is a property of the package rather
-# than an omission: @openai/codex has no install scripts at all. The native
-# binary arrives as a per-platform optionalDependency -- linux-x64 and
-# linux-arm64 both exist, so this resolves on either architecture this image
-# builds for -- and bin/codex.js execs whichever one npm resolved. The stricter
-# npm default that the line above is written against therefore cannot affect
-# this install. `codex --version` still runs, for the same reason as above: it
-# is what distinguishes a resolved platform binary from a wrapper with nothing
-# behind it, and turns that into a failed build rather than a broken image.
-#
-# Nothing needs to be installed alongside it. Codex sandboxes the commands it
-# runs -- Landlock and seccomp for read-only, bubblewrap for workspace-write --
-# and the bubblewrap layer above is the one it picks up, for the reasons given
-# there. Both modes work inside the container under the run flags the Makefile
-# passes, with no added capability and no loosened seccomp profile, and
-# `codex sandbox` shows it without spending a token on the model:
-#
-#   codex sandbox -- touch x                     # read-only: denied
-#   codex sandbox -c sandbox_mode=workspace-write -- touch x
-ADD https://registry.npmjs.org/@openai/codex/latest /tmp/codex-latest.json
-RUN --mount=type=cache,target=/opt/npm-cache,sharing=locked,id=npm-${TARGETARCH} \
-    npm install -g @openai/codex \
- && codex --version \
- && find /opt/npm-global ! -type l \
-      \( ! -perm -0666 -o \( -type d -o -perm /0111 \) ! -perm -0111 \) \
-      -exec chmod a+rwX {} + \
- && rm /tmp/codex-latest.json \
- && chown -R "$USER_UID:$USER_GID" "/home/$USERNAME"
-
-# ---- no self-updates --------------------------------------------------------
-# Both agents update themselves, and in here the update has nowhere to go.
-# Claude Code's background updater runs `npm install -g` over the copy above,
-# which the writable /opt/npm-global lets it do, and Codex checks the registry
-# at start-up and offers to run the same install. Either way the new version
-# lands in the container's own layer, which --rm throws away when the session
-# ends, and until then the session that downloaded it is still running the old
-# binary. What moves the agents is the Makefile's start-up check, which
-# rebuilds the two layers above.
-#
-# DISABLE_AUTOUPDATER stops Claude Code's updater and leaves `claude update`
-# working by hand; DISABLE_UPDATES would refuse that too, telling you to ask
-# your administrator. It also stops plugin auto-updates, unless
-# FORCE_AUTOUPDATE_PLUGINS says otherwise -- and plugins live in ~/.claude in
-# the home volume, where an update does persist and nothing else refreshes
-# them, so those stay on. Codex's switch is a config key, set in the system
-# layer of its config, so a value in ~/.codex/config.toml still wins.
-#
-# A layer of its own after the agents, so that editing it rebuilds this and the
-# entrypoint and nothing else.
-ENV DISABLE_AUTOUPDATER=1 \
-    FORCE_AUTOUPDATE_PLUGINS=1
-RUN install -d /etc/codex \
- && echo 'check_for_update_on_startup = false' > /etc/codex/config.toml
-
-# ---- no telemetry -----------------------------------------------------------
-# Claude Code sends usage analytics and error reports to Anthropic, asks now
-# and then how a session went, and fetches feature flags, which are what its
-# A/B experiments run on. These turn all four off. DISABLE_TELEMETRY stops the
-# analytics and the flag fetch together -- Claude Code fetches flags only while
-# analytics are on, so the two cannot be had apart. With flags off, a feature
-# Anthropic rolls out by flag stays at the default built into the release, and
-# a session here cannot take over one started remotely.
-#
-# Remote Control (/remote-control, /rc) is one of those features, but with
-# telemetry off Claude Code grants it on the sign-in's plan instead: a
-# claude.ai Pro, Max, Team or Enterprise login gets it with no flag fetched.
-# CLAUDE_CODE_DISABLE_FEATURE_FLAGS takes that away, so it is not set: while
-# DISABLE_TELEMETRY holds it adds nothing, since the fetch is already off. It is
-# the switch to bring back should a release ever fetch flags with telemetry off.
-# With both set, the error /rc prints names DISABLE_TELEMETRY all the same.
-#
-# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC would cover all of this in one
-# switch, but it also refuses to publish Artifacts, use Projects, upload files,
-# download plugin archives, run the built-in gh api or use Remote Control, so it
-# stays unset.
-ENV DISABLE_TELEMETRY=1 \
-    DISABLE_ERROR_REPORTING=1 \
-    CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
-
 # ---- thread pools -----------------------------------------------------------
 # OpenBLAS starts a thread per core, up to 64, the moment it is loaded, whether
 # or not anything multiplies a matrix: numpy's wheel and scipy's each bundle
@@ -1171,25 +1060,12 @@ ENV DISABLE_TELEMETRY=1 \
 #   OPENBLAS_NUM_THREADS=32 OMP_NUM_THREADS=32 python train.py
 #   make RUNARGS='-e OPENBLAS_NUM_THREADS=32 -e OMP_NUM_THREADS=32'
 #
-# After the agents, like the switches above, so that changing a number rebuilds
-# nothing but the entrypoint.
+# This and the layers after it are small and quick, and sit at the end so that
+# changing one rebuilds nothing of the toolchain: only the layers after it, and
+# then each agent's image, which is one npm install apiece.
 ENV OPENBLAS_NUM_THREADS=4 \
     OMP_NUM_THREADS=4 \
     MKL_NUM_THREADS=4
-
-# ---- permission prompts -----------------------------------------------------
-# --dangerously-skip-permissions leaves a few checks standing -- rm on a target
-# that cannot be resolved before it runs is one -- and a session stops at those
-# and asks anyway. claude-permission-hook answers them as a PermissionRequest
-# hook, which is the one thing that can. It goes in the managed-settings drop-in
-# directory, where nothing in the home volume or a project overrides it, like
-# the flag itself. It runs only when a dialog is about to come up, which under
-# the flag is seldom, so it costs a session nothing otherwise.
-RUN --mount=type=bind,source=claude-permission-hook,target=/tmp/claude-permission-hook \
-    install -m 0755 /tmp/claude-permission-hook /usr/local/bin/claude-permission-hook \
- && install -d /etc/claude-code/managed-settings.d \
- && echo '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/usr/local/bin/claude-permission-hook"}]}]}}' \
-      > /etc/claude-code/managed-settings.d/claude-box.json
 
 # ---- sccache ----------------------------------------------------------------
 # Every rustc call cargo makes goes through sccache, so compiled crates outlive
@@ -1206,9 +1082,6 @@ RUN --mount=type=bind,source=claude-permission-hook,target=/tmp/claude-permissio
 # It is set in the config.toml of CARGO_HOME, the weakest place cargo reads
 # config from: a project's own .cargo/config.toml can name a different
 # wrapper, and `RUSTC_WRAPPER= cargo build` runs one build without any.
-#
-# After the agents, so that changing it rebuilds nothing but this and the
-# layers below.
 RUN if [ "$WITH_RUST" = "1" ]; then \
       printf '[build]\nrustc-wrapper = "%s"\n' /opt/rust/cargo/bin/sccache \
         > /opt/rust/cargo/config.toml \
@@ -1247,28 +1120,30 @@ RUN --mount=type=bind,source=gpu/SKILL.md,target=/tmp/gpu-SKILL.md \
       install -D -m 0644 /tmp/gpu-SKILL.md /etc/claude-code/.claude/skills/gpu/SKILL.md; \
     fi
 
-# ---- entrypoint -------------------------------------------------------------
+# ---- box-init ---------------------------------------------------------------
 # Every container runs box-init first, whichever agent or shell it was started
-# for -- the Makefile's --entrypoint overrides name it too -- and box-init execs
-# the real command. What it sets up is what has to exist before anything in the
-# session might want it: today that is the Docker API socket, as a listener of
-# a few megabytes that becomes podman's service at the first connection.
-#
-# claude-start then writes the image's defaults for Claude Code into the user
-# settings in the home volume, each only while it is unset there, and execs
-# claude --dangerously-skip-permissions. The defaults: Remote Control in every
-# session, and the bypass-permissions warning taken as accepted.
-#
-# Both come in after the agents, so that editing either rebuilds this layer and
-# nothing else.
+# for -- both agent images' ENTRYPOINTs and the Makefile's --entrypoint
+# overrides name it -- and box-init execs the real command. What it sets up is
+# what has to exist before anything in the session might want it: today that is
+# the Docker API socket, as a listener of a few megabytes that becomes podman's
+# service at the first connection.
 RUN --mount=type=bind,source=box-init,target=/tmp/box-init \
-    --mount=type=bind,source=claude-start,target=/tmp/claude-start \
-    install -m 0755 /tmp/box-init /tmp/claude-start /usr/local/bin/
+    install -m 0755 /tmp/box-init /usr/local/bin/
 
-LABEL org.opencontainers.image.title="Claude Code workstation" \
-      org.opencontainers.image.description="Claude Code and Codex with Rust, Python, R, Lean 4 and Mathlib, data analysis, scraping, LLM evaluation, a profiling/disassembly toolchain, docker, PostgreSQL and the Rust web toolchain, and drivers for the host's GPU" \
+# ---- what an image built on this one starts from ----------------------------
+# The user the session runs as, a home that is all its own, the directory it
+# starts in, and a shell: run on its own, this image is the workstation with
+# no agent, and box-init in front as for every container here. The tools the
+# layers above ran as root leave state behind in the home (gh's device id is
+# one), which is handed back to its owner first. An image built on this one
+# switches to root for its own install and back to claude after, and names its
+# own ENTRYPOINT, which also clears the CMD, as the agents' Dockerfiles do.
+LABEL org.opencontainers.image.title="Coding agent workstation" \
+      org.opencontainers.image.description="A coding agent's workstation, with no agent: Rust, Python, R, Lean 4 and Mathlib, data analysis, scraping, LLM evaluation, a profiling/disassembly toolchain, docker, PostgreSQL and the Rust web toolchain, and drivers for the host's GPU" \
       org.opencontainers.image.base.name="docker.io/library/node:26-trixie-slim"
 
+RUN chown -R "$USER_UID:$USER_GID" "/home/$USERNAME"
 USER $USERNAME
 WORKDIR /workspace
-ENTRYPOINT ["box-init", "claude-start"]
+ENTRYPOINT ["box-init"]
+CMD ["bash"]

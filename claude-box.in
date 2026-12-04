@@ -32,7 +32,7 @@ MAKEFILE='@MAKEFILE@'
 
 # Every target in that Makefile's .PHONY, surrounded by spaces so the case
 # below matches whole words only.
-TARGETS=' run image home update check-update build slim minimal rebuild shell codex lean lean-image lean-update bench versions size install push pull prune clean help '
+TARGETS=' run image home update check-update base build slim minimal rebuild shell codex lean lean-image lean-update bench versions size install push pull prune clean help '
 
 # Wrap a word in single quotes for re-evaluation, with any single quote inside
 # broken out: don't -> 'don'\''t'.

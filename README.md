@@ -3,7 +3,8 @@
 A container a coding agent can be dropped into and be productive in
 immediately — Rust, Python and R, data analysis, scraping, LLM evaluation and
 performance work — without stopping to install anything. Claude Code is the
-default; Codex is installed beside it and shares the whole toolchain.
+default; Codex has an image of its own on the same toolchain, so neither agent's
+update holds up the other.
 
 ## Running it
 
@@ -55,7 +56,7 @@ Inside a clone, plain `make` does the same on the current directory:
 
 ```sh
 make            # Claude Code on the current directory
-make codex      # Codex instead, same image and same directory
+make codex      # Codex instead, in its own image, same directory
 make lean       # Claude Code with the Lean tools on for this directory
 make shell      # bash instead
 make bench      # shell that can also attach profilers to running processes
@@ -73,7 +74,7 @@ mounts `~/.gitconfig` read-only so commits are attributed, forwards
 crashing on real pages, in ways that don't name the cause. It also unmasks
 `/proc`, without which neither agent's sandbox can start; that one is a
 trade, and it is spelled out under
-[Two agents, one image](#two-agents-one-image). And it gives each container
+[Two agents, one toolchain](#two-agents-one-toolchain). And it gives each container
 `/dev/net/tun` and a scratch volume, for the containers a session runs inside
 it (see [Containers and databases](#containers-and-databases)), and the host's
 GPU, if it has one (see [GPU](#gpu)).
@@ -116,24 +117,24 @@ listed the sessions of every directory, and memory written in one was read back
 in the next. Sessions from before the change are still filed under
 `/workspace`, and `claude-box WDIR=/workspace --resume` gets back to them.
 
-Every run also checks for newer agents first. Claude Code and Codex each sit in
-a layer of their own at the end of the Dockerfile, keyed on that package's npm
-`latest` metadata, so the check is a cache hit down the whole file and costs two
-registry round trips. When a release has landed, only npm layers rebuild — the
-one that published and, since cache invalidation runs downwards, Codex's too if
-Claude Code is what moved. Two npm installs at worst, and nothing in the
-toolchain is compiled again. While the check runs, one line redrawn in place
-shows the step it is on and the time so far. When a release has landed, that
-line becomes a bar across the steps being rebuilt, and the update ends by saying
-how long it took. A check that finds nothing leaves nothing on screen. The
-version an update replaced is pruned in the background while the session
-starts (see [Build options](#build-options)).
-`make update` runs the check on its own, `make UPDATE=0` skips it for one run,
-and `make UPDATE_AGE=720` checks at most twice a day. A check that fails —
-no network, registry down — warns and starts the image that is already there.
-Newer apt packages and a newer base image are a different question: those live
-in cached layers the check deliberately keeps, and `make rebuild` is what
-refreshes them.
+Every run also checks for a newer release of the agent it is about to start,
+and only that one: `make` asks about Claude Code, `make codex` about Codex. Each
+agent's install is a layer of its own in its own image, keyed on that package's
+npm `latest` metadata, so the check is a cache hit down the whole file and costs
+one registry round trip. When a release has landed, that npm install and a few
+small layers after it rebuild — nothing in the toolchain is compiled again, and
+the other agent's image is not touched. While the check runs, one line redrawn
+in place shows the step it is on and the time so far. When a release has
+landed, that line becomes a bar across the steps being rebuilt, and the update
+ends by saying how long it took. A check that finds nothing leaves nothing on
+screen. The version an update replaced is pruned in the background while the
+session starts (see [Build options](#build-options)).
+`make update` runs the check on its own (`make update AGENT=codex` for Codex),
+`make UPDATE=0` skips it for one run, and `make UPDATE_AGE=720` checks at most
+twice a day, remembered per image. A check that fails — no network, registry
+down — warns and starts the image that is already there. Newer apt packages and
+a newer base image are a different question: those live in cached layers the
+check deliberately keeps, and `make rebuild` is what refreshes them.
 
 That check is the only thing that updates the agents: neither updates itself
 inside the container. An update either of them installed there would land in
@@ -160,12 +161,40 @@ that differ.
 
 ---
 
-## Two agents, one image
+## Two agents, one toolchain
 
-Claude Code is the image's `ENTRYPOINT`; Codex is the same container with that
-entrypoint overridden, which is all `make codex` does. Same project mount,
-same forwarded environment, same `/home/claude` volume — so `~/.claude` and
-`~/.codex` both survive `--rm` and neither agent asks you to log in twice.
+Three images, one on another:
+
+| Image | Built from | What it adds |
+|---|---|---|
+| `agent-jail` | `Dockerfile` | the workstation: every tool, no agent; on its own a `bash` in it |
+| `claude-jail` | `claude/Dockerfile` | Claude Code, its settings and `claude-start` as the `ENTRYPOINT` |
+| `codex-jail` | `codex/Dockerfile` | Codex, as the `ENTRYPOINT` |
+
+Mathlib is a fourth, `agent-jail-lean`, mounted into both rather than built on
+(see [Lean proofs](#lean-proofs)). `IMAGE_PREFIX=` puts a registry and
+namespace in front of every name, for `make push` and `make pull`.
+
+Each agent's Dockerfile starts `FROM` the workstation and has its own
+directory as build context, so each image holds only its own agent and only
+the workstation is shared. A target builds the workstation, which is a cache
+hit unless the `Dockerfile` changed, and then its own agent's image and no
+other: `make` never looks at Codex, `make codex` never at Claude Code. A Codex
+release costs a Claude Code session nothing — no npm install, and under
+rootless podman none of the ID-mapped copy a new image waits on before its
+first run (see [Rootless podman](#rootless-podman)). The first `make codex`
+finds the workstation already built and adds one npm install to it.
+
+Everything else is shared: same project mount, same forwarded environment, same
+`/home/claude` volume — so `~/.claude` and `~/.codex` both survive `--rm` and
+neither agent asks you to log in twice. The other targets use the Claude Code
+image, and `AGENT=codex` points them at Codex's:
+
+```sh
+make update AGENT=codex     # refresh Codex without starting it
+make shell AGENT=codex      # bash in the Codex image
+make base                   # just the workstation
+```
 
 **Logging in.** `OPENAI_API_KEY` is forwarded from the host when set, exactly
 like `ANTHROPIC_API_KEY`. On a ChatGPT plan instead, note that a plain `codex
@@ -228,7 +257,7 @@ make codex ARGS='-s workspace-write -a on-request'   # or keep its sandbox
 
 | | |
 |---|---|
-| **Agents** | `claude` (Claude Code) and `codex` (Codex CLI), a layer each at the end of the build, so refreshing them never touches the toolchain below |
+| **Agents** | `claude` (Claude Code) and `codex` (Codex CLI), an image each on the same base, so refreshing one never touches the toolchain below or the other agent |
 | **Rust** | rustup stable, `rustfmt` `clippy` `rust-src` `rust-analyzer` `llvm-tools`; `mold` and `lld` linkers; every build through `sccache` |
 | **Python** | 3.13 in a venv at `/opt/venv`, first on `PATH`; `uv` for everything else |
 | **R** | 4.5 with ~70 prebuilt `r-cran-*` packages; Posit binary mirror configured for the rest |
@@ -473,22 +502,22 @@ claude-box lean-update     # later: move to the newest Mathlib release
 ```
 
 The toolchain, the built Mathlib, the Lean REPL, Loogle and the two plugins are
-a second image, `claude-code-lean`, built from `lean/Dockerfile` by the first
-`claude-box lean` (about 11 GB). It is never run. Once it exists, every
+an image of their own, `agent-jail-lean`, built from `lean/Dockerfile` by the
+first `claude-box lean` (about 11 GB). It is never run. Once it exists, every
 container gets it mounted read-only at `/opt/lean`, and its toolchain a second
 time under `/opt/elan/toolchains`, where elan looks. A mount costs a session
-nothing, and nothing in the main image changes when Mathlib does, or the other
-way round. `check-update` never touches the Lean image, so Mathlib only moves
-when you run `lean-update`, with `MATHLIB_REV=v4.33.0` to pick a tag other than
-the newest release. The Lean image it replaces stays until `make prune`: unlike
-the main image, it is not pruned automatically, because a mounted image is not
-protected from a prune and a running Lean session would lose it.
+nothing, and nothing in the agents' images changes when Mathlib does, or the
+other way round. `check-update` never touches the Lean image, so Mathlib only
+moves when you run `lean-update`, with `MATHLIB_REV=v4.33.0` to pick a tag other
+than the newest release. The Lean image it replaces stays until `make prune`:
+unlike the agents' images, it is not pruned automatically, because a mounted
+image is not protected from a prune and a running Lean session would lose it.
 
-Why a second image and not a layer: under rootless podman, the first container
-from each new image is preceded by a chown'd copy of the whole image (see
-[Rootless podman](#rootless-podman)), and as a layer Mathlib made that copy 11 GB
-and 150,000 files bigger, after every Claude Code update. An image mount is the
-image's own layers, neither copied nor remapped.
+Why an image of its own and not a layer: under rootless podman, the first
+container from each new image is preceded by a chown'd copy of the whole image
+(see [Rootless podman](#rootless-podman)), and as a layer Mathlib made that copy
+11 GB and 150,000 files bigger, after every Claude Code update. An image mount
+is the image's own layers, neither copied nor remapped.
 
 `lean-init` turns the directory into a Lake project on the prebuilt Mathlib in
 `/opt/lean/project`. It copies the lakefile and manifest and links
@@ -541,7 +570,7 @@ have not loaded can use it:
 loogle 'Real.sqrt ?a * Real.sqrt ?a' '⊢ _ < _ → tsum _ < tsum _' '"succ_le"'
 ```
 
-`WITH_LEAN=0` leaves the Lean part of the main image out as well: elan,
+`WITH_LEAN=0` leaves the Lean part of `agent-jail` out as well: elan,
 `lean-lsp-mcp`, `lean-init`, `loogle` and the skill.
 
 ---
@@ -619,7 +648,8 @@ valgrind --tool=callgrind --callgrind-out-file=a.out ./bench && callgrind_annota
 
 ## Build options
 
-Everything optional is a build arg, all default to on except `WITH_TORCH`:
+Everything optional is a build arg of the workstation image, all default to on
+except `WITH_TORCH`:
 `WITH_LATEX` (TeX Live), `WITH_R` (R and the CRAN set),
 `WITH_RUST` (rustup and cargo tooling), `WITH_BROWSERS` (Chromium and both
 Playwrights, around 2 GB of which 1.7 GB is browser), `WITH_QUARTO`,
@@ -641,6 +671,7 @@ API-side and it costs about a gigabyte. Also `RUST_VERSION=` (default `stable`),
 make slim                                  # no LaTeX, Ghidra or browser
 make minimal                               # languages and core CLI only
 make build BUILDARGS='--build-arg WITH_TORCH=1 --build-arg WITH_R=0'
+make base BUILDARGS='--build-arg WITH_TORCH=1'  # the workstation alone
 make size                                  # per-layer breakdown
 make prune                                 # collect the images earlier builds left
 ```
@@ -778,8 +809,11 @@ container from a new image starts, podman mounts the whole stack and chowns
 every file through overlayfs, which copies each one up into a single flattened
 layer. That is a copy of about 18 GB after every rebuild, Claude Code updates
 included, and it is why Lean's 11 GB is a [separate image](#lean-proofs),
-mounted rather than layered in. The copies are also why `make prune` matters
-more here than under docker.
+mounted rather than layered in, and one reason Codex is an image of its own: as
+a layer of the same image, each Codex release cost the next Claude Code session
+that copy too. Each agent's image gets a copy of its own, so with both in use
+there are two. The copies are also why `make prune` matters more here than
+under docker.
 
 **Image format.** podman builds OCI format by default, and there the
 Dockerfile's `SHELL` directive is ignored with only a warning — silently
