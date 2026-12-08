@@ -14,7 +14,7 @@ on — nothing to install, nothing to configure first:
 
 ```sh
 cd ~/src/myproject
-make -f ~/git/claude-code-container/Makefile
+make -f ~/git/agent-jail/Makefile
 ```
 
 The build context is the Makefile's own directory, which leaves the current
@@ -36,7 +36,7 @@ claude-jail WORK=/home/you/src/other       # a make variable, exactly as make ta
 An alias cannot do both halves of that, which is why the launcher is a script.
 
 ```sh
-alias claude-jail='make -f ~/git/claude-code-container/Makefile'
+alias claude-jail='make -f ~/git/agent-jail/Makefile'
 ```
 
 An alias takes no arguments — make reads a bare `-m gpt-5` as a target of its
@@ -46,8 +46,8 @@ that and gives up the targets, so `claude-jail shell` becomes a Claude Code
 session with two stray arguments:
 
 ```sh
-claude-jail() { make -f ~/git/claude-code-container/Makefile       ARGS="$*"; }
-codex-jail()  { make -f ~/git/claude-code-container/Makefile codex ARGS="$*"; }
+claude-jail() { make -f ~/git/agent-jail/Makefile       ARGS="$*"; }
+codex-jail()  { make -f ~/git/agent-jail/Makefile codex ARGS="$*"; }
 ```
 
 The installed launchers keep both: leading words make would understand — a
