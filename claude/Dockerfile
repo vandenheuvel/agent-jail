@@ -120,6 +120,32 @@ RUN --mount=type=bind,source=claude-permission-hook,target=/tmp/claude-permissio
  && echo '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/usr/local/bin/claude-permission-hook"}]}]}}' \
       > /etc/claude-code/managed-settings.d/claude-jail.json
 
+# ---- claude.ai connectors and skills ----------------------------------------
+# A claude.ai login brings that account's connectors and skills into every
+# session, and in here most of them only take up context. The connectors --
+# Gmail, Drive, Calendar, Slack, Notion, Figma and some fifteen more on the
+# account this was written against -- each put their tools and instructions
+# into the session, and one not signed in puts an authenticate tool there
+# instead. disableClaudeAiConnectors stops Claude Code fetching them at all.
+# It is all of them or none: Claude Docs goes with the rest, and
+# `"deniedMcpServers": [{"serverName": "claude.ai Gmail"}]`, by the name /mcp
+# shows, is the way to drop some and keep others.
+#
+# The account's skills are synced into ~/.claude/skills/synced, and each one's
+# description is in every session's skill listing. Most stay: docx, pdf, xlsx
+# and pptx are files a session here may well be handed. skillOverrides takes
+# out two that have no use in a container: google-workspace, which works on
+# Google files through the connectors switched off above, and morning, a daily
+# brief. "off" hides a skill from Claude and from / autocomplete both, and
+# applies to synced skills by bare name. syncClaudeAiSkills: false would stop
+# the sync and drop all of them.
+#
+# Managed settings, like the permission hook, so that nothing in the home volume
+# or a project brings them back: it takes a rebuild to change these. A file of
+# its own, which Claude Code merges with the hook's.
+RUN echo '{"disableClaudeAiConnectors":true,"skillOverrides":{"google-workspace":"off","morning":"off"}}' \
+      > /etc/claude-code/managed-settings.d/claude-ai.json
+
 # ---- entrypoint -------------------------------------------------------------
 # box-init, from the base, and then claude-start, which writes the image's
 # defaults for Claude Code into the user settings in the home volume, each only

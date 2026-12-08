@@ -159,6 +159,19 @@ plan rather than a flag. That is why `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` is left
 unset — it would switch that off, and adds nothing while `DISABLE_TELEMETRY`
 already stops the flag fetch.
 
+A claude.ai login also brings that account's connectors and synced skills
+into every session, where they take up context without being of use. The image
+keeps them out with managed settings, in
+`/etc/claude-code/managed-settings.d/claude-ai.json`: Claude Code fetches no
+claude.ai connectors (Gmail, Drive, Slack, Notion and the rest, Claude Docs
+included), and two synced skills, `google-workspace` and `morning`, are taken
+out of the skill listing. The other synced skills — `docx`, `pdf`, `xlsx`,
+`pptx` and the like — stay. Nothing in the home volume or a project can turn
+these back on; changing them means editing that file's line in
+`claude/Dockerfile` and rebuilding. To keep a connector, replace
+`disableClaudeAiConnectors` there with a `deniedMcpServers` entry for each one
+to drop, by the name `/mcp` shows.
+
 Base is `node:26-trixie-slim` (Debian 13), building for `linux/amd64` and
 `linux/arm64`; see [Architecture notes](#architecture-notes) for the two things
 that differ.
